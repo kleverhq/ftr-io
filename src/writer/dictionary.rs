@@ -9,6 +9,8 @@ use crate::{
 
 use super::{METADATA_PORTION, limit, wire};
 
+const MAX_CACHED_NAME_BYTES: usize = 256;
+
 #[derive(Default)]
 pub(super) struct Dictionary {
     ids: HashMap<Arc<str>, u64, RandomState>,
@@ -22,6 +24,10 @@ pub(super) struct Dictionary {
 impl Dictionary {
     #[inline]
     pub(super) fn attribute_id(&mut self, text: &Arc<str>) -> Result<u64> {
+        // Bound memory held by distinct Arc allocations for the same text.
+        if text.len() > MAX_CACHED_NAME_BYTES {
+            return self.id(text);
+        }
         // Skip low address bits to distribute aligned allocations across slots.
         let slot = (text.as_ptr() as usize >> 4) % self.attribute_ids.len();
         if let Some((cached, id)) = &self.attribute_ids[slot]
@@ -132,6 +138,17 @@ mod tests {
         assert_eq!(dictionary.id("replacement")?, 1);
         assert_eq!(dictionary.attribute_id(&discarded)?, 2);
         assert_eq!(dictionary.attribute_id(&discarded)?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn attribute_cache_does_not_keep_large_aliases_alive() -> Result<()> {
+        let mut dictionary = Dictionary::default();
+        let name: Arc<str> = "x".repeat(MAX_CACHED_NAME_BYTES + 1).into();
+        let alias = Arc::downgrade(&name);
+        assert_eq!(dictionary.attribute_id(&name)?, 0);
+        drop(name);
+        assert!(alias.upgrade().is_none());
         Ok(())
     }
 }
