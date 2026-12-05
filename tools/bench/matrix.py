@@ -74,7 +74,7 @@ def command(log, argv):
     })
     if exit_code:
         raise RuntimeError(f"exit {exit_code} from {argv}: {result}")
-    return result.split()
+    return result
 
 
 def hash_file(path):
@@ -83,18 +83,51 @@ def hash_file(path):
 
 
 def verify_envelope(path, codec):
-    # This profile begins with a self-described indefinite array and an Info
-    # byte string. Verify the raw exponent and the first dictionary codec.
     with path.open("rb") as file:
+        def argument(major):
+            token = file.read(1)
+            if not token or token[0] >> 5 != major:
+                raise ValueError(f"{path}: expected CBOR major type {major} at {file.tell()}")
+            value = token[0] & 31
+            if value < 24:
+                return value
+            if value > 27:
+                raise ValueError(f"{path}: expected definite CBOR argument at {file.tell()}")
+            width = 1 << (value - 24)
+            data = file.read(width)
+            if len(data) != width:
+                raise ValueError(f"{path}: truncated CBOR argument")
+            return int.from_bytes(data, "big")
+
+        def skip_payload(length):
+            if file.tell() + length >= size:
+                raise ValueError(f"{path}: truncated FTR payload")
+            file.seek(length, os.SEEK_CUR)
+
+        size = os.fstat(file.fileno()).st_size
         if file.read(5) != bytes.fromhex("d9d9f79fc6"):
             raise ValueError(f"{path}: unexpected FTR envelope")
-        head = file.read(1)[0]
-        if not 0x40 <= head <= 0x58:
-            raise ValueError(f"{path}: unexpected Info byte string")
-        length = head - 0x40 if head < 0x58 else file.read(1)[0]
-        expected_tag = b"\xc8" if codec == "plain" else b"\xc9"
-        if not file.read(length).startswith(b"\x82\x28\xc1") or file.read(1) != expected_tag:
-            raise ValueError(f"{path}: expected timescale -9 and {codec} dictionary")
+        length = argument(2)
+        if length < 3 or file.read(3) != b"\x82\x28\xc1":
+            raise ValueError(f"{path}: expected timescale -9")
+        skip_payload(length - 3)
+        expected_lz4 = int(codec == "lz4")
+        while True:
+            offset = file.tell()
+            token = file.read(1)
+            if token == b"\xff" and file.tell() == size:
+                return
+            if not token or not 0xc8 <= token[0] <= 0xcf:
+                raise ValueError(f"{path}: unexpected FTR chunk tag at {offset}")
+            tag = token[0] - 0xc0
+            if tag % 2 != expected_lz4:
+                raise ValueError(f"{path}: expected {codec} codec for chunk tag {tag} at {offset}")
+            fields = (3 if tag in (12, 13) else 0) + expected_lz4
+            if fields and argument(4) != fields + 1:
+                raise ValueError(f"{path}: unexpected FTR chunk array length at {offset}")
+            for _ in range(fields):
+                argument(0)
+            skip_payload(argument(2))
 
 
 def prepare(args):
@@ -166,18 +199,37 @@ def prime_file(path):
             pass
 
 
+def reader_result(fields):
+    count, checksum, *windows = fields
+    result = {"count": int(count), "checksum": checksum}
+    if windows:
+        result["windows"] = [
+            {"count": int(count), "checksum": checksum}
+            for count, checksum in zip(windows[::2], windows[1::2], strict=True)
+        ]
+    return result
+
+
+def expected_readers(log, binary, rows, count):
+    expected = {}
+    for line in command(log, [binary, "expected", rows, count]).splitlines():
+        scenario, *fields = line.split()
+        expected[scenario] = reader_result(fields)
+    return expected
+
+
 def trial(log, binaries, data, suite, scenario, side, output):
     count = data["rows"]
     if scenario in READ:
         result = command(log, [binaries[side]["read"], "read", scenario, suite / data["fixture"], count])
-        ns, rss, result_count, digest = result
-        return {"ns": int(ns), "peak_rss_kib": int(rss), "count": int(result_count), "checksum": digest}
+        ns, rss, *fields = result.split()
+        return {"ns": int(ns), "peak_rss_kib": int(rss), **reader_result(fields)}
     else:
         codec = data["codec"]
         argv = [binaries[side]["write"]]
         if side == "product":
             argv.append("write")
-        ns, rss = command(log, [*argv, scenario, codec, suite / data["input"], output, count])
+        ns, rss = command(log, [*argv, scenario, codec, suite / data["input"], output, count]).split()
         return {"ns": int(ns), "peak_rss_kib": int(rss)}
 
 
@@ -213,10 +265,13 @@ def measure(args):
         for name in ("input", "fixture"):
             if hash_file(suite / data[name]) != data[f"{name}_sha256"]:
                 raise ValueError(f"hash mismatch for {suite / data[name]}")
+        if any(scenario in READ for scenario in scenarios):
+            expected = expected_readers(
+                log, binaries["reference"]["read"], suite / data["input"], data["rows"]
+            )
         for scenario in scenarios:
             codec, mb = data["codec"], data["target_mb"]
             print(f"{codec}/{mb} MB/{scenario}", flush=True)
-            reader_signature = None
             for repeat in range(args.repeats + 1):
                 order = ["reference", "product"] if repeat % 2 == 0 else ["product", "reference"]
                 source_file = data["fixture" if scenario in READ else "input"]
@@ -235,21 +290,16 @@ def measure(args):
                         append(output / "raw.jsonl", row)
                         pair.append(row)
                     if scenario in READ:
-                        signature = {(row["count"], row["checksum"]) for row in pair}
-                        count = data["rows"]
-                        pairs = count // 2
-                        step = (pairs + 15) // 16
-                        expected_counts = {
-                            "catalog": 17, "scan": count, "stream": count // 8,
-                            "overlap-edge": 1, "txkey": 1, "relation-jump": 2,
-                            "relations": (pairs + step - 1) // step,
-                        }
-                        expected = expected_counts.get(scenario)
-                        if len(signature) != 1 or (expected is not None and pair[0]["count"] != expected):
-                            raise ValueError(f"reader result mismatch: {pair}")
-                        if reader_signature is not None and signature != reader_signature:
-                            raise ValueError(f"reader result changed between repeats: {pair}")
-                        reader_signature = signature
+                        wanted = expected[scenario]
+                        for row in pair:
+                            actual = {field: row[field] for field in ("count", "checksum")}
+                            if "windows" in row:
+                                actual["windows"] = row["windows"]
+                            if actual != wanted:
+                                raise ValueError(
+                                    f"reader result mismatch for {codec}/{mb} MB/{scenario}, "
+                                    f"{row['side']} repeat {repeat}: expected {wanted}, got {actual}"
+                                )
                     else:
                         for side in order:
                             trace = Path(tmp) / f"{side}.ftr"
@@ -289,7 +339,10 @@ def verdict(pairs, smoke):
 
 def report(args):
     session = json.loads((args.directory / "session.json").read_text())
-    datasets = json.loads((args.directory / "datasets.json").read_text())["datasets"]
+    datasets = {
+        (data["codec"], data["target_mb"]): data
+        for data in json.loads((args.directory / "datasets.json").read_text())["datasets"]
+    }
     key = lambda row: (row["codec"], row["target_mb"], row["scenario"], row["repeat"])
     passed = {key(row) for row in load_lines(args.directory / "verified.jsonl")}
     raw = load_lines(args.directory / "raw.jsonl")
@@ -311,9 +364,11 @@ def report(args):
         return "<br>".join(docs)
 
     rows = []
-    for data in datasets:
-        codec, mb = data["codec"], data["target_mb"]
-        for scenario, description in (READ | WRITE).items():
+    descriptions = READ | WRITE
+    for codec, mb in session["selection"]:
+        data = datasets[codec, mb]
+        for scenario in session["scenarios"]:
+            description = descriptions[scenario]
             matching = sorted(
                 (key_value, pair) for key_value, pair in grouped.items()
                 if key_value[:3] == (codec, mb, scenario)

@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     fs::{self, File},
     io::{BufReader, Read},
     time::Instant,
@@ -77,6 +78,7 @@ impl Digest {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Hash(u64);
 
 impl Hash {
@@ -134,15 +136,18 @@ pub fn catalog_generator(id: u64, stream: u64, name: &str) -> Hash {
     hash
 }
 
-pub fn result(ns: u128, digest: Digest) {
-    println!(
-        "{} {} {} {:016x}{:016x}",
-        ns,
-        peak_rss_kib(),
-        digest.count,
-        digest.sum,
-        digest.xor
-    );
+impl fmt::Display for Digest {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{} {:016x}{:016x}", self.count, self.sum, self.xor)
+    }
+}
+
+pub fn signature(digest: Digest, windows: &[Digest]) -> String {
+    std::iter::once(&digest)
+        .chain(windows)
+        .map(Digest::to_string)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn peak_rss_kib() -> u64 {
@@ -182,6 +187,7 @@ pub fn read_case<R: impl_reader::Backend>(scenario: &str, count: u64, open: impl
     });
     let started = Instant::now();
     let mut reader = open();
+    let mut windows = Vec::new();
     let digest = match scenario {
         "catalog" => reader.catalog(),
         "scan" => reader.query(Query::default()),
@@ -193,7 +199,9 @@ pub fn read_case<R: impl_reader::Backend>(scenario: &str, count: u64, open: impl
         "viewport-repeat" => {
             let mut digest = Digest::default();
             for query in queries {
-                digest.merge(reader.query(query));
+                let window = reader.query(query);
+                windows.push(window);
+                digest.merge(window);
             }
             digest
         }
@@ -227,7 +235,11 @@ pub fn read_case<R: impl_reader::Backend>(scenario: &str, count: u64, open: impl
         _ => panic!("unknown read scenario {scenario}"),
     };
     let elapsed = started.elapsed().as_nanos();
-    result(elapsed, digest);
+    println!(
+        "{elapsed} {} {}",
+        peak_rss_kib(),
+        signature(digest, &windows)
+    );
 }
 
 pub mod impl_reader {

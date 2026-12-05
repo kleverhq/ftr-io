@@ -16,6 +16,9 @@ use ftr_parser::{
     types::{AttributeType, DataType, FTR, StreamId, Transaction, TxGenerator},
 };
 
+#[path = "reference/expected.rs"]
+mod expected;
+
 struct Oracle(FTR);
 
 impl Oracle {
@@ -260,6 +263,9 @@ fn main() {
             }
             output.flush().unwrap();
         }
+        [cmd, path, count] if cmd == "expected" => {
+            expected::print(path, count.parse().unwrap());
+        }
         [cmd, path, input, count, edges] if cmd == "verify" => {
             verify(
                 Oracle::open(path.into()),
@@ -269,7 +275,7 @@ fn main() {
             );
         }
         _ => panic!(
-            "expected read SCENARIO FTR COUNT, inputs ROWS COUNT or verify FTR ROWS COUNT edges|none"
+            "expected read SCENARIO FTR COUNT, inputs ROWS COUNT, expected ROWS COUNT or verify FTR ROWS COUNT edges|none"
         ),
     }
 }

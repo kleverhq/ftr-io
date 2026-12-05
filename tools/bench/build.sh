@@ -28,11 +28,6 @@ lz4="$upstream/lz4-$LZ4_REV/lib"
     -I "$upstream/string-view-lite-$STRING_VIEW_REV/include" -I "$lz4" \
     tools/bench/minres.cpp "$run/bin/lz4.o" -o "$run/bin/minres"
 cargo build --manifest-path tools/bench/Cargo.toml --release --locked \
-    --target-dir "$run/target" --bin reference
-cp "$run/target/release/reference" "$run/bin/"
-if [[ ${BENCH_REFERENCE_ONLY:-0} == 0 ]]; then
-    cargo build --manifest-path tools/bench/Cargo.toml --release --locked \
-        --target-dir "$run/target" --features product --bin product
-    cp "$run/target/release/product" "$run/bin/"
-fi
+    --target-dir "$run/target" --bins
+cp "$run/target/release/"{product,reference} "$run/bin/"
 sha256sum "$run/bin/"*

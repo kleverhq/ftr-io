@@ -160,6 +160,7 @@ fn write(scenario: &str, codec: &str, input: &str, output: &str, count: u64) {
         .collect::<Vec<_>>();
     let mut elapsed = started.elapsed();
     let generator = |index| generators[(stream(index) - 1) as usize];
+    let mut pending = None;
     for first in (0..count).step_by(BATCH as usize) {
         let size = (count - first).min(BATCH) as usize;
         for (out, address) in addresses
@@ -186,6 +187,10 @@ fn write(scenario: &str, codec: &str, input: &str, output: &str, count: u64) {
                 }
             } else {
                 let a_handle = writer.begin(generator(a), a * 10).unwrap();
+                // The previous pair's second end falls between these begins.
+                if let Some((handle, tick)) = pending.take() {
+                    writer.end(&handle, tick).unwrap();
+                }
                 let b_handle = writer.begin(generator(b), b * 10).unwrap();
                 for (index, address, handle) in [(a, pair[0], &a_handle), (b, pair[1], &b_handle)] {
                     for attr in attributes(index, address, &names) {
@@ -196,12 +201,15 @@ fn write(scenario: &str, codec: &str, input: &str, output: &str, count: u64) {
                     writer.relate(RELATION, &a_handle, &b_handle).unwrap();
                 }
                 writer.end(&a_handle, a * 10 + 15).unwrap();
-                writer.end(&b_handle, b * 10 + 15).unwrap();
+                pending = Some((b_handle, b * 10 + 15));
             }
         }
         elapsed += started.elapsed();
     }
     let started = Instant::now();
+    if let Some((handle, tick)) = pending {
+        writer.end(&handle, tick).unwrap();
+    }
     drop(writer.finish().unwrap());
     elapsed += started.elapsed();
     println!("{} {}", elapsed.as_nanos(), ftr_bench::peak_rss_kib());

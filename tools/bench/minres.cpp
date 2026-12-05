@@ -91,6 +91,10 @@ void write(Scenario scenario, const char* input_path, const char* output_path, u
                     }
                 } else {
                     begin(a);
+                    // The previous pair's second end falls between these begins.
+                    if (a != 0) {
+                        end(a - 1);
+                    }
                     begin(b);
                     attributes(writer, a, addresses[row]);
                     attributes(writer, b, addresses[row + 1]);
@@ -98,12 +102,14 @@ void write(Scenario scenario, const char* input_path, const char* output_path, u
                         writer.writeRelation("responds", stream(b), b + 1, stream(a), a + 1);
                     }
                     end(a);
-                    end(b);
                 }
             }
             elapsed += Clock::now() - started;
         }
         started = Clock::now();
+        if (scenario != Scenario::convert) {
+            end(count - 1);
+        }
     } // Flush the remaining blocks and close the output.
     elapsed += Clock::now() - started;
     std::cout << std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() << ' '
