@@ -179,6 +179,7 @@ impl<W: Write> Writer<W> {
     }
 
     /// Append an attribute to an open transaction in call order.
+    #[inline]
     pub fn attribute(&mut self, tx: &TxHandle, attr: Attribute) -> Result<()> {
         self.out.healthy()?;
         self.check_handle(tx)?;
