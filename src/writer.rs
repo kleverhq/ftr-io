@@ -145,12 +145,19 @@ impl<W: Write> Writer<W> {
         // Reserve one index entry so a successful begin can always emit a
         // block at end, regardless of the other transactions and relations.
         self.check_index_entries(self.open_count + 1)?;
+        // Move at most a small allocation. A large bulk buffer stays available
+        // to the next bulk write, even if this transaction stays open.
+        let attributes = if self.attribute_buffer.capacity() <= MAX_REUSED_OPEN_ATTR_BYTES {
+            std::mem::take(&mut self.attribute_buffer)
+        } else {
+            Vec::new()
+        };
         let open = OpenSlot::Active(OpenTx {
             id: key.id,
             generator,
             start,
             count: 0,
-            attributes: Vec::new(),
+            attributes,
         });
         let slot = if let Some(slot) = self.free_slot {
             let OpenSlot::Free(next) = std::mem::replace(&mut self.slots[slot], open) else {
@@ -175,12 +182,6 @@ impl<W: Write> Writer<W> {
             let slot = tx.slot.ok_or_else(closed_transaction)?;
             let open = writer.slots[slot].active(tx.key.id)?;
             check_attributes(open.count + 1)?;
-            // A large bulk buffer stays available to later bulk writes.
-            if open.attributes.capacity() == 0
-                && writer.attribute_buffer.capacity() <= MAX_REUSED_OPEN_ATTR_BYTES
-            {
-                std::mem::swap(&mut open.attributes, &mut writer.attribute_buffer);
-            }
             encode_attribute(&mut writer.dictionary, &mut open.attributes, &attr)?;
             open.count += 1;
             Ok(())
@@ -604,6 +605,33 @@ fn limit(message: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_transactions_reuse_small_attribute_buffers() -> Result<()> {
+        let mut writer = Writer::new(Vec::new(), -9, Compression::None)?;
+        let stream = writer.add_stream("stream", "test")?;
+        let generator = writer.add_generator(stream, "tx")?;
+        writer.attribute_buffer.reserve(64);
+        let previous = writer.begin(generator, 0)?;
+        writer.attribute_buffer.reserve(32);
+        let first = writer.begin(generator, 1)?;
+        writer.end(&previous, 2)?;
+        let second = writer.begin(generator, 3)?;
+        for handle in [&first, &second] {
+            let slot = handle.slot.unwrap();
+            assert!(
+                writer.slots[slot]
+                    .active(handle.key.id)?
+                    .attributes
+                    .capacity()
+                    >= 32
+            );
+        }
+        writer.end(&first, 4)?;
+        writer.end(&second, 5)?;
+        writer.finish()?;
+        Ok(())
+    }
 
     #[test]
     fn empty_and_small_open_transactions_do_not_take_bulk_buffers() -> Result<()> {
