@@ -224,17 +224,19 @@ fn writes_native_oracle_inputs() -> ftr_io::Result<()> {
             let dma = writer.add_stream(name2, kind2)?;
             let read = writer.add_generator(bus, gen1)?;
             let move_ = writer.add_generator(dma, gen2)?;
+            // Create the sink first so neither endpoint's transaction ID equals its stream ID.
+            let last_attrs = vec![attr(Phase::End, "enabled", Value::Bool(false))];
+            let next = writer.write_transaction(move_, 8, 18, last_attrs.clone())?;
             let tx = writer.begin(read, 5)?;
             for attr in main_attributes(float) {
                 writer.attribute(&tx, attr)?;
             }
-            let last_attrs = vec![attr(Phase::End, "enabled", Value::Bool(false))];
-            let next = writer.write_transaction(move_, 8, 18, last_attrs.clone())?;
             writer.relate("precedes", &tx, &next)?;
             writer.end(&tx, 20)?;
             writer.finish()?;
 
             let trace = file_and_cursor(&name)?;
+            check_ids(&trace, [(0, 0, 1), (1, 1, 0)]);
             check_trace(
                 &trace,
                 -9,
@@ -242,10 +244,6 @@ fn writes_native_oracle_inputs() -> ftr_io::Result<()> {
                 [main_attributes(float), last_attrs],
                 false,
             );
-            assert_eq!(trace.transactions[0].key.stream, bus);
-            assert_eq!(trace.transactions[0].generator, read);
-            assert_eq!(trace.transactions[1].key.stream, dma);
-            assert_eq!(trace.transactions[1].generator, move_);
             println!("{name}: File and Cursor match expected catalog, transactions and edge");
         }
     }

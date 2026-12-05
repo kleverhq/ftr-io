@@ -10,7 +10,7 @@ tools/interop/run.sh all /absolute/path/outside/the/repository
 
 `prepare` builds the upstream tools and generates their fixtures. `check-upstream` runs the external probe cases. `check` runs the ftr-io integration tests and checks their output with the upstream readers. Use the same work directory for all stages. Set `FTR_INTEROP_UPSTREAM` to share a source cache. The harness writes fixtures under `fixtures/` and commands, stdout, stderr, status codes, and summaries under `raw/` in the work directory. Producer creation times vary between runs.
 
-The plain and raw LZ4 cases check the actual chunk tags for dictionary, directory, transactions, and relations. The Rust integration tests compare `File` with `Cursor` and assert the catalog, event IDs and ticks, attribute phases and values, and directed edges. The independent CBOR/LZ4 projection compares the upstream output fields. The harness builds the Java database and FTR plugin code directly from source and calls the loader and its transaction and attribute decoding paths.
+The plain and raw LZ4 cases check the actual chunk tags for dictionary, directory, transactions, and relations. The Rust integration tests compare `File` with `Cursor` and assert the catalog, event IDs and ticks, attribute phases and values, and directed edges. The comparator uses a CBOR/LZ4 projection for upstream fixtures. For ftr-io output, it compares the external readers with expected rows defined by the test scenario. It reads the dictionary to match the vector IDs printed by the Python dump. Python assertions must be enabled. The harness builds the Java database and FTR plugin code directly from source and calls the loader and its transaction and attribute decoding paths.
 
 ## Matrix
 
@@ -24,6 +24,8 @@ The plain and raw LZ4 cases check the actual chunk tags for dictionary, director
 | `ftr_parser` packaged `examples/test.ftr` | Rejects an inverted block header at open (byte 11389) | — | — | — |
 
 The ftr-io writer test uses a timescale exponent of −9, a transaction at ticks 5–20, and a distinct `Time(37)` attribute. Version 0.3.0 of `ftr_parser` returns the original ticks and reports `Timescale::None` for exponent −9. Its bytes API decodes the plain file and fails on the tested LZ4 file with `Incorrect major type!`. Java converts the transaction times to femtoseconds and prints `Time(37)` as the original numeric value. Java prints unsigned `9223372036854775809` as `-9223372036854775807`. ftr-io, Rust `ftr_parser` and the Python dump preserve the positive unsigned value. The float32 profile preserves UTF-8 and leading zeroes in bit and logic vectors in ftr-io, Rust and Java.
+
+The writer scenario expects `precedes` to connect transaction 1 on stream 0 to transaction 0 on stream 1. The endpoint IDs differ from their stream IDs. The float32 profile compares all four relation fields in the Rust and Java output.
 
 The legacy derivative retains the transaction IDs. Rust's bytes API returns stream IDs `1 → 1` for the same legacy file. The two transactions are actually on streams `1 → 2`. The Python dump prints stream and generator definitions, transactions, attribute phases, names, types, and values. It logs the presence of the info and relation chunks without printing their contents.
 
