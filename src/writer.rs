@@ -205,7 +205,9 @@ impl<W: Write> Writer<W> {
             start: open.start,
             end,
         };
-        let len = record.len(open.count, open.attributes.len());
+        let mut bytes = [0; TX_PREFIX_BYTES];
+        let prefix = record.encode_prefix(&mut bytes, open.count);
+        let len = prefix.len() + open.attributes.len();
         self.prepare_record(Some(record.key.stream), len, self.open_count - 1)?;
         let OpenSlot::Active(mut open) =
             std::mem::replace(&mut self.slots[slot], OpenSlot::Free(self.free_slot))
@@ -214,7 +216,7 @@ impl<W: Write> Writer<W> {
         };
         self.free_slot = Some(slot);
         self.open_count -= 1;
-        let result = self.append_transaction(record, open.count, &open.attributes);
+        let result = self.append_transaction(record, prefix, &open.attributes);
         if open.attributes.capacity() > self.attribute_buffer.capacity() {
             open.attributes.clear();
             self.attribute_buffer = open.attributes;
@@ -246,12 +248,14 @@ impl<W: Write> Writer<W> {
             for attr in &attributes {
                 encode_attribute(&mut writer.dictionary, &mut encoded, attr)?;
             }
+            let mut bytes = [0; TX_PREFIX_BYTES];
+            let prefix = record.encode_prefix(&mut bytes, attributes.len());
             writer.prepare_record(
                 Some(key.stream),
-                record.len(attributes.len(), encoded.len()),
+                prefix.len() + encoded.len(),
                 writer.open_count,
             )?;
-            writer.append_transaction(record, attributes.len(), &encoded)?;
+            writer.append_transaction(record, prefix, &encoded)?;
             Ok(writer.issue(key, None))
         });
         encoded.clear();
@@ -408,7 +412,7 @@ impl<W: Write> Writer<W> {
     fn append_transaction(
         &mut self,
         record: TxRecord,
-        count: usize,
+        prefix: &[u8],
         attributes: &[u8],
     ) -> Result<()> {
         let block = self.blocks.entry(record.key.stream.0).or_insert_with(|| {
@@ -423,9 +427,9 @@ impl<W: Write> Writer<W> {
         });
         block.min_start = block.min_start.min(record.start);
         block.max_end = block.max_end.max(record.end);
-        let before = block.payload.len();
-        record.encode(&mut block.payload, count, attributes);
-        self.ready_bytes += block.payload.len() - before;
+        block.payload.extend_from_slice(prefix);
+        block.payload.extend_from_slice(attributes);
+        self.ready_bytes += prefix.len() + attributes.len();
         self.flush_full()
     }
 
@@ -510,27 +514,19 @@ struct TxRecord {
     end: Tick,
 }
 
+// Outer array length, transaction tag, inner array, and four unsigned fields.
+const TX_PREFIX_BYTES: usize = 2 + 5 * wire::MAX_SCALAR_BYTES;
+
 impl TxRecord {
-    fn fields(&self) -> [u64; 4] {
-        [self.key.id.0, self.generator.0, self.start, self.end]
-    }
-
     #[inline]
-    fn len(&self, count: usize, attributes_len: usize) -> usize {
-        wire::head_len(count as u64 + 1)
-            + 2 // Tag 6 and the four-item array.
-            + self.fields().into_iter().map(wire::head_len).sum::<usize>()
-            + attributes_len
-    }
-
-    #[inline]
-    fn encode(&self, out: &mut Vec<u8>, count: usize, attributes: &[u8]) {
-        wire::head(out, 4, count as u64 + 1);
-        out.extend_from_slice(&[0xc6, 0x84]);
-        for field in self.fields() {
-            wire::uint(out, field);
+    fn encode_prefix<'a>(&self, bytes: &'a mut [u8; TX_PREFIX_BYTES], count: usize) -> &'a [u8] {
+        let mut len = wire::encode_head(bytes, 4, count as u64 + 1);
+        bytes[len..len + 2].copy_from_slice(&[0xc6, 0x84]);
+        len += 2;
+        for field in [self.key.id.0, self.generator.0, self.start, self.end] {
+            len += wire::encode_head(&mut bytes[len..], 0, field);
         }
-        out.extend_from_slice(attributes);
+        &bytes[..len]
     }
 }
 
