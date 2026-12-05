@@ -83,7 +83,13 @@ struct BlockReuse {
 
 struct RememberedBlock {
     chunk: u64,
-    rows: Option<Vec<Transaction>>,
+    state: ReuseState,
+}
+
+enum ReuseState {
+    Seen,
+    TooLarge,
+    Cached(Vec<Transaction>),
 }
 
 impl BlockReuse {
@@ -94,8 +100,31 @@ impl BlockReuse {
     }
 
     fn remember(&mut self, chunk: u64) {
-        self.slots[self.next] = Some(RememberedBlock { chunk, rows: None });
+        self.slots[self.next] = Some(RememberedBlock {
+            chunk,
+            state: ReuseState::Seen,
+        });
         self.next = (self.next + 1) % REUSE_SLOTS;
+    }
+}
+
+enum TransactionRows<A, B> {
+    Scan(A),
+    Window(B),
+}
+
+impl<A, B> Iterator for TransactionRows<A, B>
+where
+    A: Iterator<Item = Result<Transaction>>,
+    B: Iterator<Item = Result<Transaction>>,
+{
+    type Item = Result<Transaction>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Scan(rows) => rows.next(),
+            Self::Window(rows) => rows.next(),
+        }
     }
 }
 
@@ -290,7 +319,17 @@ impl<R: Read + Seek> Reader<R> {
                 message: "inverted query interval".into(),
             });
         }
+        Ok(if filter.overlap.is_some() {
+            TransactionRows::Window(self.transaction_rows::<true>(filter))
+        } else {
+            TransactionRows::Scan(self.transaction_rows::<false>(filter))
+        })
+    }
 
+    fn transaction_rows<const WINDOW: bool>(
+        &mut self,
+        filter: TxFilter,
+    ) -> impl Iterator<Item = Result<Transaction>> + '_ {
         let catalog = &self.catalog;
         let source = &mut self.source;
         let reuse = &mut self.reuse;
@@ -304,10 +343,13 @@ impl<R: Read + Seek> Reader<R> {
         let mut buffers = Buffers::default();
         let mut scan: Option<TxScan<'_>> = None;
         let mut replay: Option<(usize, usize)> = None;
-        Ok(until_error(move || {
+        until_error(move || {
             loop {
-                if let Some((slot, index)) = &mut replay {
-                    let rows = reuse.slots[*slot].as_ref().unwrap().rows.as_ref().unwrap();
+                if WINDOW && let Some((slot, index)) = &mut replay {
+                    let ReuseState::Cached(rows) = &reuse.slots[*slot].as_ref().unwrap().state
+                    else {
+                        unreachable!("replay references a cached block")
+                    };
                     while let Some(row) = rows.get(*index) {
                         *index += 1;
                         if overlaps(&filter, row.start, row.end) {
@@ -325,6 +367,9 @@ impl<R: Read + Seek> Reader<R> {
                             Some((start, end)) => (start.min(row.start), end.max(row.end)),
                             None => (row.start, row.end),
                         });
+                        if !WINDOW {
+                            return Ok(Some(row));
+                        }
                         let matched = overlaps(&filter, row.start, row.end);
                         if active.candidate.is_some() {
                             if let Some(row) = retain_row(&mut active.candidate, row, matched) {
@@ -339,17 +384,23 @@ impl<R: Read + Seek> Reader<R> {
                         active.block.start = start;
                         active.block.end = end;
                     }
-                    let payload = active.block.payload;
-                    if let Some(slot) = active.slot {
-                        // This slot only contains a marker while its rows are staged.
-                        reuse.slots[slot].as_mut().unwrap().rows =
-                            active.candidate.take().map(|candidate| candidate.rows);
-                    } else if reusable(&filter, payload)
-                        && active
-                            .bounds
-                            .is_some_and(|(start, end)| overlaps(&filter, start, end))
-                    {
-                        reuse.remember(payload.chunk);
+                    if WINDOW {
+                        let payload = active.block.payload;
+                        if let Some(slot) = active.slot {
+                            let state = &mut reuse.slots[slot].as_mut().unwrap().state;
+                            if matches!(state, ReuseState::Seen) {
+                                *state = match active.candidate.take() {
+                                    Some(candidate) => ReuseState::Cached(candidate.rows),
+                                    None => ReuseState::TooLarge,
+                                };
+                            }
+                        } else if reusable(payload)
+                            && active
+                                .bounds
+                                .is_some_and(|(start, end)| overlaps(&filter, start, end))
+                        {
+                            reuse.remember(payload.chunk);
+                        }
                     }
                     scan = None;
                 }
@@ -358,13 +409,16 @@ impl<R: Read + Seek> Reader<R> {
                     return Ok(None);
                 };
                 let payload = block.payload;
-                let slot = if reusable(&filter, payload) {
+                let slot = if WINDOW && reusable(payload) {
                     reuse.find(payload.chunk)
                 } else {
                     None
                 };
                 if let Some(slot) = slot
-                    && reuse.slots[slot].as_ref().unwrap().rows.is_some()
+                    && matches!(
+                        reuse.slots[slot].as_ref().unwrap().state,
+                        ReuseState::Cached(_)
+                    )
                 {
                     replay = Some((slot, 0));
                     continue;
@@ -374,10 +428,14 @@ impl<R: Read + Seek> Reader<R> {
                     rows: ChunkRows::open(source, payload, &mut buffers)?,
                     bounds: None,
                     slot,
-                    candidate: slot.map(|_| BlockCandidate::default()),
+                    candidate: slot
+                        .filter(|&slot| {
+                            matches!(reuse.slots[slot].as_ref().unwrap().state, ReuseState::Seen)
+                        })
+                        .map(|_| BlockCandidate::default()),
                 });
             }
-        }))
+        })
     }
 
     /// Iterate over edges in file order. Endpoints are not resolved to
@@ -415,8 +473,8 @@ fn overlaps(filter: &TxFilter, start: Tick, end: Tick) -> bool {
         .is_none_or(|range| start <= *range.end() && *range.start() <= end)
 }
 
-fn reusable(filter: &TxFilter, payload: Payload) -> bool {
-    filter.overlap.is_some() && payload.raw_len.unwrap_or(payload.len) <= REUSE_RAW_BYTES
+fn reusable(payload: Payload) -> bool {
+    payload.raw_len.unwrap_or(payload.len) <= REUSE_RAW_BYTES
 }
 
 fn limit(name: &str, max: usize) -> Error {
@@ -685,6 +743,12 @@ fn read_transaction(
 fn read_attribute(input: &mut Decoder<&[u8]>, chunk: u64, catalog: &Catalog) -> Result<Attribute> {
     let offset = input.offset();
     let phase = match input.tag()? {
+        6 => {
+            return Err(Error::Format {
+                offset,
+                message: "repeated transaction header".into(),
+            });
+        }
         7 => Phase::Begin,
         8 => Phase::Record,
         9 => Phase::End,

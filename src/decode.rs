@@ -121,11 +121,15 @@ impl<R: BufRead> Decoder<R> {
     }
 
     pub(crate) fn integer(&mut self) -> Result<i128> {
+        let offset = self.offset();
         let head = self.bytes::<1>()?[0];
         match head >> 5 {
             0 => Ok(self.number(head)?.into()),
             1 => Ok(-1 - i128::from(self.number(head)?)),
-            _ => Err(self.format("expected CBOR integer")),
+            _ => Err(Error::Format {
+                offset,
+                message: "expected CBOR integer".into(),
+            }),
         }
     }
 
@@ -200,11 +204,15 @@ impl<R: BufRead> Decoder<R> {
     }
 
     pub(crate) fn float(&mut self) -> Result<f64> {
+        let offset = self.offset();
         match self.bytes::<1>()?[0] {
             0xf9 => Ok(half::f16::from_bits(u16::from_be_bytes(self.bytes()?)).to_f64()),
             0xfa => Ok(f32::from_be_bytes(self.bytes()?).into()),
             0xfb => Ok(f64::from_be_bytes(self.bytes()?)),
-            _ => Err(self.format("expected CBOR float")),
+            _ => Err(Error::Format {
+                offset,
+                message: "expected CBOR float".into(),
+            }),
         }
     }
 }

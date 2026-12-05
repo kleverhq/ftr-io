@@ -392,6 +392,44 @@ fn distinguishes_an_unknown_epoch_tag_from_a_missing_tag() {
 }
 
 #[test]
+fn malformed_transaction_fields_report_the_offending_offset() {
+    for (payload, error_index) in [
+        (
+            &[0x81, 0x82, 0xc6, 0x84, 1, 7, 2, 10, 0xc6, 0x84, 1, 7, 2, 10][..],
+            8,
+        ),
+        (
+            &[0x81, 0x82, 0xc6, 0x84, 1, 7, 2, 10, 0xc7, 0x83, 4, 2, 0xf6][..],
+            12,
+        ),
+        (
+            &[0x81, 0x82, 0xc6, 0x84, 1, 7, 2, 10, 0xc7, 0x83, 4, 4, 0xf6][..],
+            12,
+        ),
+    ] {
+        for compressed in [false, true] {
+            let mut out = prefix();
+            let chunk_offset = out.len();
+            let offset = if compressed {
+                out.extend([0xcd, 0x85, 5, 2, 20, payload.len() as u8]);
+                bytes_item(&mut out, &lz4_flex::block::compress(payload));
+                chunk_offset
+            } else {
+                tx_block(&mut out, payload);
+                out.len() - payload.len() + error_index
+            };
+            let mut reader = Reader::new(Cursor::new(complete(out))).unwrap();
+            let mut rows = reader.transactions(TxFilter::default()).unwrap();
+            assert!(matches!(
+                rows.next(),
+                Some(Err(Error::Format { offset: at, .. })) if at == offset as u64
+            ));
+            assert!(rows.next().is_none());
+        }
+    }
+}
+
+#[test]
 fn rejects_unknown_streams_and_inverted_intervals_before_iteration() {
     let mut reader = Reader::new(Cursor::new(complete(prefix()))).unwrap();
     assert!(reader.info().block_time_bounds.is_none());

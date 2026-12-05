@@ -27,6 +27,10 @@ The ftr-io writer test uses a timescale exponent of −9, a transaction at ticks
 
 The writer scenario expects `precedes` to connect transaction 1 on stream 0 to transaction 0 on stream 1. The `loop` edge points from transaction 1 back to itself. Together the edges distinguish all four relation fields in the Rust and Java output for the float32 profile.
 
+SCViewer's femtosecond conversion is limited by the width of Java `long`. In plain and LZ4 probes at exponent −9, the interval from tick 9223372036854 to tick 9223372036855 collapsed to one displayed time. At exponent −18, the loader showed 1000 ticks as 1000 fs instead of 1 fs. ftr-io preserves the original ticks and exponent.
+
+The Rust oracle compares the global relation list. In ftr_parser 0.3.0 the checked loop appears in that list and in the transaction's outgoing relations. The incoming list omits the same loop in both path and bytes modes.
+
 The legacy derivative retains the transaction IDs. Rust's bytes API returns stream IDs `1 → 1` for the same legacy file. The two transactions are actually on streams `1 → 2`. The Python dump prints stream and generator definitions, transactions, attribute phases, names, types, and values. It logs the presence of the info and relation chunks without printing their contents.
 
 ## Upstream versions
