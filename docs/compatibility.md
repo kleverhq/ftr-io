@@ -25,7 +25,7 @@ The plain and raw LZ4 cases check the actual chunk tags for dictionary, director
 
 The ftr-io writer test uses a timescale exponent of −9, a transaction at ticks 5–20, and a distinct `Time(37)` attribute. Version 0.3.0 of `ftr_parser` returns the original ticks and reports `Timescale::None` for exponent −9. Its bytes API decodes the plain file and fails on the tested LZ4 file with `Incorrect major type!`. Java converts the transaction times to femtoseconds and prints `Time(37)` as the original numeric value. Java prints unsigned `9223372036854775809` as `-9223372036854775807`. ftr-io, Rust `ftr_parser` and the Python dump preserve the positive unsigned value. The float32 profile preserves UTF-8 and leading zeroes in bit and logic vectors in ftr-io, Rust and Java.
 
-The writer scenario expects `precedes` to connect transaction 1 on stream 0 to transaction 0 on stream 1. The endpoint IDs differ from their stream IDs. The float32 profile compares all four relation fields in the Rust and Java output.
+The writer scenario expects `precedes` to connect transaction 1 on stream 0 to transaction 0 on stream 1. The `loop` edge points from transaction 1 back to itself. Together the edges distinguish all four relation fields in the Rust and Java output for the float32 profile.
 
 The legacy derivative retains the transaction IDs. Rust's bytes API returns stream IDs `1 → 1` for the same legacy file. The two transactions are actually on streams `1 → 2`. The Python dump prints stream and generator definitions, transactions, attribute phases, names, types, and values. It logs the presence of the info and relation chunks without printing their contents.
 

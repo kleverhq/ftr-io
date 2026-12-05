@@ -137,6 +137,7 @@ def writer_rows(reader, sample, vector_ids):
     else:
         rows.append(row("tx", 0, 1, 8 * factor, 18 * factor, 1))
         rows.append(row("edge", "precedes", 1, 0, 0, 1))
+        rows.append(row("edge", "loop", 1, 1, 0, 0))
     rows.append(attr_row(reader, 0, 9, "enabled", 0, False))
     return rows
 

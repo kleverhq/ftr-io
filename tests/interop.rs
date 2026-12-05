@@ -232,11 +232,24 @@ fn writes_native_oracle_inputs() -> ftr_io::Result<()> {
                 writer.attribute(&tx, attr)?;
             }
             writer.relate("precedes", &tx, &next)?;
+            writer.relate("loop", &tx, &tx)?;
             writer.end(&tx, 20)?;
             writer.finish()?;
 
-            let trace = file_and_cursor(&name)?;
+            let mut trace = file_and_cursor(&name)?;
             check_ids(&trace, [(0, 0, 1), (1, 1, 0)]);
+            let endpoint = Endpoint::Located(TxKey {
+                stream: StreamId(0),
+                id: TxId(1),
+            });
+            assert_eq!(
+                trace.relations.pop(),
+                Some(Relation {
+                    name: "loop".into(),
+                    source: endpoint,
+                    sink: endpoint
+                })
+            );
             check_trace(
                 &trace,
                 -9,
@@ -244,7 +257,7 @@ fn writes_native_oracle_inputs() -> ftr_io::Result<()> {
                 [main_attributes(float), last_attrs],
                 false,
             );
-            println!("{name}: File and Cursor match expected catalog, transactions and edge");
+            println!("{name}: File and Cursor match expected catalog, transactions and edges");
         }
     }
     Ok(())
