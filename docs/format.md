@@ -2,7 +2,7 @@
 
 FTR stores tagged CBOR chunks in an indefinite array under tag 55799. Info comes first. Dictionary and directory chunks declare identifiers before dependent chunks. Transactions are grouped by stream. Each block gives an inclusive time range that contains its transactions.
 
-Reader queries use the block header to select chunks. An unfiltered transaction iterator and the relation iterator together visit all deferred payloads. The reader validates the contents of visited blocks. It uses the declared stream and time range to skip blocks, so a filter relies on valid headers. It preserves file order.
+Reader queries use the declared stream and time range to select chunks, so a filter relies on valid headers. After validating a complete transaction block, the reader uses the bounds of its rows for later queries. Info reports the aggregate bounds declared in the file. An unfiltered transaction iterator and the relation iterator together visit all deferred payloads. The reader validates the contents of visited blocks and preserves file order.
 
 The supported chunk pairs are dictionary 8/9, directory 10/11, transactions 12/13 and relations 14/15. Odd tags use raw LZ4 with a declared uncompressed length. The reader accepts the direct or byte-wrapped Info array, sparse dictionary IDs, and legacy relation triples. Byte strings and dictionary text strings have definite lengths. The reader preserves unsigned 64-bit values, both CBOR boolean forms used by producers, and half, single and double precision floats.
 

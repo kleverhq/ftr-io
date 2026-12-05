@@ -55,12 +55,16 @@ struct Payload {
     raw_len: Option<usize>,
 }
 
-#[derive(Clone, Copy)]
 struct TxBlock {
     stream: StreamId,
     start: Tick,
     end: Tick,
     payload: Payload,
+}
+
+struct TxScan<'a> {
+    block: &'a mut TxBlock,
+    bounds: Option<(Tick, Tick)>,
 }
 
 #[derive(Default)]
@@ -182,9 +186,10 @@ impl<R: Read + Seek> Reader<R> {
 
     /// Iterate over transactions in file order.
     ///
-    /// Only blocks that can intersect the filter are decoded. The iterator
-    /// yields the first payload error and then stops. It does not check for
-    /// duplicate transaction keys.
+    /// Only blocks that can intersect the filter are decoded. After a successful
+    /// block scan, later queries can use the bounds found in its rows. The
+    /// iterator yields the first payload error and then stops. It does not
+    /// check for duplicate transaction keys.
     pub fn transactions(
         &mut self,
         filter: TxFilter,
@@ -209,8 +214,7 @@ impl<R: Read + Seek> Reader<R> {
         let catalog = &self.catalog;
         let blocks = self
             .transactions
-            .iter()
-            .copied()
+            .iter_mut()
             .filter({
                 let filter = filter.clone();
                 move |block| {
@@ -218,11 +222,31 @@ impl<R: Read + Seek> Reader<R> {
                         && overlaps(&filter, block.start, block.end)
                 }
             })
-            .map(|block| (block.payload, block));
-        Ok(rows(&mut self.source, blocks, move |input, block| {
-            let row = read_transaction(input, block, catalog)?;
-            Ok(overlaps(&filter, row.start, row.end).then_some(row))
-        }))
+            .map(|block| {
+                let scan = TxScan {
+                    block,
+                    bounds: None,
+                };
+                (scan.block.payload, scan)
+            });
+        Ok(rows(
+            &mut self.source,
+            blocks,
+            move |input, scan| {
+                let row = read_transaction(input, scan.block, catalog)?;
+                scan.bounds = Some(match scan.bounds {
+                    Some((start, end)) => (start.min(row.start), end.max(row.end)),
+                    None => (row.start, row.end),
+                });
+                Ok(overlaps(&filter, row.start, row.end).then_some(row))
+            },
+            |scan| {
+                if let Some((start, end)) = scan.bounds {
+                    scan.block.start = start;
+                    scan.block.end = end;
+                }
+            },
+        ))
     }
 
     /// Iterate over edges in file order. Endpoints are not resolved to
@@ -234,9 +258,12 @@ impl<R: Read + Seek> Reader<R> {
             .iter()
             .copied()
             .map(|payload| (payload, payload.chunk));
-        rows(&mut self.source, chunks, |input, chunk| {
-            read_relation(input, *chunk, catalog).map(Some)
-        })
+        rows(
+            &mut self.source,
+            chunks,
+            |input, chunk| read_relation(input, *chunk, catalog).map(Some),
+            |_| {},
+        )
     }
 }
 
@@ -575,7 +602,8 @@ fn read_relation(input: &mut Decoder<&[u8]>, chunk: u64, catalog: &Catalog) -> R
 fn rows<'a, R: Read + Seek, M: 'a, T>(
     source: &'a mut BufReader<R>,
     mut chunks: impl Iterator<Item = (Payload, M)> + 'a,
-    mut read_row: impl FnMut(&mut Decoder<&[u8]>, &M) -> Result<Option<T>> + 'a,
+    mut read_row: impl FnMut(&mut Decoder<&[u8]>, &mut M) -> Result<Option<T>> + 'a,
+    mut finish: impl FnMut(&mut M) + 'a,
 ) -> impl Iterator<Item = Result<T>> + 'a {
     let mut buffers = Buffers::default();
     let mut active: Option<(Payload, M, Items, usize)> = None;
@@ -597,6 +625,7 @@ fn rows<'a, R: Read + Seek, M: 'a, T>(
                     continue;
                 }
                 input.end()?;
+                finish(meta);
             }
 
             let Some((payload, meta)) = chunks.next() else {

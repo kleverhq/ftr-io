@@ -1,4 +1,7 @@
-use std::io::Cursor;
+use std::{
+    cell::Cell,
+    io::{self, Cursor, Read, Seek, SeekFrom},
+};
 
 use ftr_io::{Endpoint, Epoch, Error, Reader, StreamId, TxFilter, TxId, TxKey, Value};
 
@@ -43,6 +46,102 @@ fn tx_block(out: &mut Vec<u8>, payload: &[u8]) {
 fn complete(mut out: Vec<u8>) -> Vec<u8> {
     out.push(0xff);
     out
+}
+
+struct CountReads<'a> {
+    source: Cursor<Vec<u8>>,
+    reads: &'a Cell<usize>,
+}
+
+impl Read for CountReads<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.reads.set(self.reads.get() + 1);
+        self.source.read(bytes)
+    }
+}
+
+impl Seek for CountReads<'_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.source.seek(position)
+    }
+}
+
+fn point(tick: u64) -> TxFilter {
+    TxFilter {
+        stream: Some(StreamId(5)),
+        overlap: Some(tick..=tick),
+    }
+}
+
+#[test]
+fn complete_scan_tightens_bounds_using_all_rows() {
+    let payload = [
+        0x9f, 0x81, 0xc6, 0x84, 1, 7, 8, 10, // tx 1, actual minimum
+        0x81, 0xc6, 0x84, 2, 7, 9, 16, // tx 2, actual maximum
+        0x81, 0xc6, 0x84, 3, 7, 12, 14, // tx 3, ends before tx 2
+        0xff,
+    ];
+    for compressed in [false, true] {
+        let mut out = prefix();
+        if compressed {
+            out.extend([0xcd, 0x85, 5, 2, 20, payload.len() as u8]);
+            bytes_item(&mut out, &lz4_flex::block::compress(&payload));
+        } else {
+            tx_block(&mut out, &payload);
+        }
+        let reads = Cell::new(0);
+        let mut reader = Reader::new(CountReads {
+            source: Cursor::new(complete(out)),
+            reads: &reads,
+        })
+        .unwrap();
+        let before = reads.get();
+        assert!(reader.transactions(point(2)).unwrap().next().is_none());
+        assert!(reads.get() > before);
+        let before = reads.get();
+        for tick in [2, 20] {
+            assert!(reader.transactions(point(tick)).unwrap().next().is_none());
+        }
+        assert_eq!(reads.get(), before);
+        assert_eq!(reader.info().block_time_bounds, Some(2..=20));
+        for (tick, ids) in [(8, &[1][..]), (16, &[2][..]), (13, &[2, 3][..])] {
+            let rows = reader
+                .transactions(point(tick))
+                .unwrap()
+                .map(|row| row.map(|row| row.key.id.0))
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(rows, ids);
+        }
+    }
+}
+
+#[test]
+fn partial_scan_cannot_hide_errors_outside_the_window() {
+    for payload in [
+        &[
+            0x82, 0x81, 0xc6, 0x84, 1, 7, 8, 10, // valid first row
+            0x82, 0xc6, 0x84, 2, 7, 11, 14, 0xc7, 0x83, 3, 0, 0xf4, // invalid attribute
+        ][..],
+        &[0x81, 0x81, 0xc6, 0x84, 1, 7, 8, 10, 0], // trailing byte
+    ] {
+        let mut out = prefix();
+        tx_block(&mut out, payload);
+        let mut reader = Reader::new(Cursor::new(complete(out))).unwrap();
+        assert!(
+            reader
+                .transactions(point(8))
+                .unwrap()
+                .next()
+                .unwrap()
+                .is_ok()
+        );
+        for _ in 0..2 {
+            let mut rows = reader.transactions(point(2)).unwrap();
+            assert!(matches!(rows.next(), Some(Err(Error::Format { .. }))));
+            assert!(rows.next().is_none());
+        }
+    }
 }
 
 #[test]
