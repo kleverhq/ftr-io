@@ -1,0 +1,17 @@
+[package]
+name = "ftr-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+product = ["dep:ftr-io"]
+
+[dependencies]
+ftr-io = { path = "../..", optional = true }
+ftr_parser = "=0.3.0"
+
+[[bin]]
+name = "product"
+path = "src/bin/product.rs"
+required-features = ["product"]

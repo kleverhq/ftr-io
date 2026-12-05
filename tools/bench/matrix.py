@@ -1,0 +1,398 @@
+#!/usr/bin/env -S uv run
+# /// script
+# requires-python = ">=3.13,<3.14"
+# dependencies = []
+# ///
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import html
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+from statistics import median
+import tempfile
+
+CODECS = ("plain", "lz4")
+SIZES = (1, 10, 100, 1000)
+READ = {
+    "catalog": "Каталог и последний tick. ftr_parser также загружает связи при открытии.",
+    "scan": "Все транзакции, включая атрибуты. Эталон загружает по одному stream и очищает записи после обхода.",
+    "stream": "Все транзакции одного stream.",
+    "viewport-cold": "Первое окно после открытия reader. Эталон загружает целый stream.",
+    "viewport-repeat": "16 сдвигов окна. Эталон переиспользует загруженный stream.",
+    "overlap-edge": "Точка на правой границе транзакции.",
+    "addr": "Транзакции с addr & 1023 == 0.",
+    "txkey": "Поиск (stream, id) в середине трассы.",
+    "relations": "Все направленные связи. Тайминг включает открытие reader у обоих.",
+    "relation-jump": "Поиск связи по источнику и чтение транзакции назначения.",
+}
+WRITE = {
+    "dpi": "Две одновременно открытые транзакции и типизированные атрибуты.",
+    "dpi-relations": "Тот же поток событий со связями между открытыми транзакциями.",
+    "convert": "Запись готовых транзакций. У MINRES полный вызов состоит из begin, attributes и end.",
+}
+
+
+def append(path, row):
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def dump(path, value):
+    with path.open("x", encoding="utf-8") as file:
+        json.dump(value, file, ensure_ascii=False, indent=2)
+        file.write("\n")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def command(log, argv):
+    argv = [str(arg) for arg in argv]
+    started = now()
+    with tempfile.TemporaryFile() as output:
+        pid = os.posix_spawn(
+            argv[0],
+            argv,
+            os.environ,
+            file_actions=[
+                (os.POSIX_SPAWN_DUP2, output.fileno(), 1),
+                (os.POSIX_SPAWN_DUP2, output.fileno(), 2),
+            ],
+        )
+        _, status, usage = os.wait4(pid, 0)
+        output.seek(0)
+        result = output.read().decode(errors="replace").strip()
+    exit_code = os.waitstatus_to_exitcode(status)
+    append(log, {
+        "argv": argv, "start_utc": started, "end_utc": now(),
+        "exit": exit_code, "output": result, "wait4_max_rss_kib": usage.ru_maxrss,
+    })
+    if exit_code:
+        raise RuntimeError(f"exit {exit_code} from {argv}: {result}")
+    return result.split()
+
+
+def hash_file(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def verify_envelope(path, codec):
+    # This profile begins with a self-described indefinite array and an Info
+    # byte string. Verify the raw exponent and the first dictionary codec.
+    with path.open("rb") as file:
+        if file.read(5) != bytes.fromhex("d9d9f79fc6"):
+            raise ValueError(f"{path}: unexpected FTR envelope")
+        head = file.read(1)[0]
+        if not 0x40 <= head <= 0x58:
+            raise ValueError(f"{path}: unexpected Info byte string")
+        length = head - 0x40 if head < 0x58 else file.read(1)[0]
+        expected_tag = b"\xc8" if codec == "plain" else b"\xc9"
+        if not file.read(length).startswith(b"\x82\x28\xc1") or file.read(1) != expected_tag:
+            raise ValueError(f"{path}: expected timescale -9 and {codec} dictionary")
+
+
+def prepare(args):
+    run = args.work
+    suite = run / args.suite
+    suite.mkdir()
+    log = suite / "prepare-commands.jsonl"
+    calibration = suite / "calibration.jsonl"
+    datasets = []
+    sizes = [args.mb] if args.mb else SIZES
+    for codec in args.codec or CODECS:
+        for mb in sizes:
+            target = mb * 1_000_000
+            count = args.smoke_rows or max(8, round(target / (55 if codec == "plain" else 45) / 8) * 8)
+            stem = f"{codec}-{mb}mb"
+            with tempfile.TemporaryDirectory(dir=suite, prefix=f".{stem}-") as tmp:
+                rows = Path(tmp) / "rows.bin"
+                fixture = Path(tmp) / "fixture.ftr"
+                for attempt in range(1, 6):
+                    command(log, [run / "bin/reference", "inputs", rows, count])
+                    command(log, [run / "bin/minres", "dpi-relations", codec, rows, fixture, count])
+                    size = fixture.stat().st_size
+                    append(calibration, {
+                        "codec": codec, "target_mb": mb, "attempt": attempt,
+                        "rows": count, "reader_bytes": size,
+                    })
+                    if args.smoke_rows or abs(size - target) <= target / 10:
+                        break
+                    count = max(8, round(count * target / size / 8) * 8)
+                    rows.unlink()
+                    fixture.unlink()
+                else:
+                    raise RuntimeError(f"{stem}: calibration missed ±10% after five attempts")
+                verify_envelope(fixture, codec)
+                command(log, [run / "bin/reference", "verify", fixture, rows, count, "edges"])
+                data = {
+                    "codec": codec, "target_mb": mb, "rows": count,
+                    "input": f"{stem}.bin", "fixture": f"{stem}.ftr",
+                    "input_bytes": rows.stat().st_size, "reader_bytes": size,
+                    "input_sha256": hash_file(rows), "fixture_sha256": hash_file(fixture),
+                }
+                rows.rename(suite / data["input"])
+                fixture.rename(suite / data["fixture"])
+                datasets.append(data)
+    dump(suite / "datasets.json", {"smoke": bool(args.smoke_rows), "datasets": datasets})
+
+
+def metadata(binaries):
+    cpu_model = next(
+        (line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+         if line.startswith("model name")),
+        platform.machine(),
+    )
+    return {
+        "start_utc": now(),
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "cpu": cpu_model,
+        "affinity": sorted(os.sched_getaffinity(0)),
+        "meminfo": Path("/proc/meminfo").read_text().splitlines()[:5],
+        "binaries": {binary.name: hash_file(binary) for binary in binaries},
+    }
+
+
+def prime_file(path):
+    with path.open("rb", buffering=0) as file:
+        buffer = bytearray(1024 * 1024)
+        while file.readinto(buffer):
+            pass
+
+
+def trial(log, binaries, data, suite, scenario, side, output):
+    count = data["rows"]
+    if scenario in READ:
+        result = command(log, [binaries[side]["read"], "read", scenario, suite / data["fixture"], count])
+        ns, rss, result_count, digest = result
+        return {"ns": int(ns), "peak_rss_kib": int(rss), "count": int(result_count), "checksum": digest}
+    else:
+        codec = data["codec"]
+        argv = [binaries[side]["write"]]
+        if side == "product":
+            argv.append("write")
+        ns, rss = command(log, [*argv, scenario, codec, suite / data["input"], output, count])
+        return {"ns": int(ns), "peak_rss_kib": int(rss)}
+
+
+def measure(args):
+    root = args.work
+    suite = root / args.suite
+    dataset_info = json.loads((suite / "datasets.json").read_text())
+    output = root / args.output
+    output.mkdir()
+    shutil.copyfile(suite / "datasets.json", output / "datasets.json")
+    log = output / "commands.jsonl"
+    binaries = {
+        "product": {"read": root / "bin/product", "write": root / "bin/product"},
+        "reference": {"read": root / "bin/reference", "write": root / "bin/minres"},
+    }
+    dataset_list = [
+        data for data in dataset_info["datasets"]
+        if (not args.codec or data["codec"] in args.codec) and (not args.mb or data["target_mb"] == args.mb)
+    ]
+    scenarios = args.scenario or [*READ, *WRITE]
+    if not dataset_list:
+        raise ValueError("the selection contains no prepared dataset")
+    if args.repeats < 3 and not dataset_info["smoke"]:
+        raise ValueError("the matrix requires at least three measured pairs")
+    dump(output / "session.json", {
+        **metadata(sorted({path for role in binaries.values() for path in role.values()})),
+        "suite": str(suite), "repeats": args.repeats, "scenarios": scenarios,
+        "selection": [[data["codec"], data["target_mb"]] for data in dataset_list],
+        "smoke": dataset_info["smoke"],
+    })
+    shutil.copyfile(root / "build.log", output / "build.log")
+    for data in dataset_list:
+        for name in ("input", "fixture"):
+            if hash_file(suite / data[name]) != data[f"{name}_sha256"]:
+                raise ValueError(f"hash mismatch for {suite / data[name]}")
+        for scenario in scenarios:
+            codec, mb = data["codec"], data["target_mb"]
+            print(f"{codec}/{mb} MB/{scenario}", flush=True)
+            reader_signature = None
+            for repeat in range(args.repeats + 1):
+                order = ["reference", "product"] if repeat % 2 == 0 else ["product", "reference"]
+                source_file = data["fixture" if scenario in READ else "input"]
+                with tempfile.TemporaryDirectory(dir=output, prefix=".trial-") as tmp:
+                    pair = []
+                    for position, side in enumerate(order):
+                        prime_file(suite / source_file)
+                        trace = Path(tmp) / f"{side}.ftr"
+                        metrics = trial(log, binaries, data, suite, scenario, side, trace)
+                        row = {
+                            "codec": codec, "target_mb": mb, "scenario": scenario,
+                            "repeat": repeat, "warmup": repeat == 0, "side": side, "position": position,
+                            "rows": data["rows"], **metrics,
+                        }
+                        row["bytes"] = data["reader_bytes"] if scenario in READ else trace.stat().st_size
+                        append(output / "raw.jsonl", row)
+                        pair.append(row)
+                    if scenario in READ:
+                        signature = {(row["count"], row["checksum"]) for row in pair}
+                        count = data["rows"]
+                        pairs = count // 2
+                        step = (pairs + 15) // 16
+                        expected_counts = {
+                            "catalog": 17, "scan": count, "stream": count // 8,
+                            "overlap-edge": 1, "txkey": 1, "relation-jump": 2,
+                            "relations": (pairs + step - 1) // step,
+                        }
+                        expected = expected_counts.get(scenario)
+                        if len(signature) != 1 or (expected is not None and pair[0]["count"] != expected):
+                            raise ValueError(f"reader result mismatch: {pair}")
+                        if reader_signature is not None and signature != reader_signature:
+                            raise ValueError(f"reader result changed between repeats: {pair}")
+                        reader_signature = signature
+                    else:
+                        for side in order:
+                            trace = Path(tmp) / f"{side}.ftr"
+                            verify_envelope(trace, codec)
+                            command(log, [
+                                binaries["reference"]["read"], "verify", trace, suite / data["input"],
+                                data["rows"], "edges" if scenario == "dpi-relations" else "none",
+                            ])
+                    append(output / "verified.jsonl", {
+                        "codec": codec, "target_mb": mb, "scenario": scenario, "repeat": repeat,
+                    })
+
+
+def load_lines(path):
+    if path.exists():
+        return [json.loads(line) for line in path.read_text().splitlines()]
+    return []
+
+
+def verdict(pairs, smoke):
+    if smoke:
+        return "Smoke"
+    if len(pairs) < 3:
+        return "Нет данных" if not pairs else "Неполная серия"
+    series = [[pair[side]["ns"] for pair in pairs] for side in ("product", "reference")]
+    for values in series:
+        center = median(values)
+        if median(abs(value - center) for value in values) / center > 0.05:
+            return "Шум"
+    ratios = [ref / product for product, ref in zip(*series)]
+    if min(ratios) > 1.05:
+        return "Победа"
+    if max(ratios) < 1 / 1.05:
+        return "Проигрыш"
+    return "Неопределённо"
+
+
+def report(args):
+    session = json.loads((args.directory / "session.json").read_text())
+    datasets = json.loads((args.directory / "datasets.json").read_text())["datasets"]
+    key = lambda row: (row["codec"], row["target_mb"], row["scenario"], row["repeat"])
+    passed = {key(row) for row in load_lines(args.directory / "verified.jsonl")}
+    raw = load_lines(args.directory / "raw.jsonl")
+    grouped = {}
+    for row in raw:
+        grouped.setdefault(key(row), {})[row["side"]] = row
+
+    def summary(side, pairs):
+        if not pairs:
+            return "—"
+        ns = [pair[side]["ns"] for pair in pairs]
+        sizes = sorted({pair[side]["bytes"] for pair in pairs})
+        rss = max(pair[side]["peak_rss_kib"] for pair in pairs)
+        docs = [
+            f"{median(ns) / 1e6:.3f} мс ({min(ns) / 1e6:.3f}–{max(ns) / 1e6:.3f})",
+            f"{', '.join(f'{size:,}' for size in sizes)} B",
+            f"{rss / 1024:.2f} MiB RSS",
+        ]
+        return "<br>".join(docs)
+
+    rows = []
+    for data in datasets:
+        codec, mb = data["codec"], data["target_mb"]
+        for scenario, description in (READ | WRITE).items():
+            matching = sorted(
+                (key_value, pair) for key_value, pair in grouped.items()
+                if key_value[:3] == (codec, mb, scenario)
+            )
+            pairs = [pair for key_value, pair in matching if key_value in passed and key_value[3] > 0]
+            complete = len(pairs) == session["repeats"]
+            status = verdict(pairs, session["smoke"]) if complete else (
+                "Неполная серия" if matching else "Нет данных"
+            )
+            ratio = median(pair["reference"]["ns"] / pair["product"]["ns"] for pair in pairs) if pairs else None
+            raw_rows = [
+                {**row, "verified_pair": key_value in passed}
+                for key_value, pair in matching
+                for row in sorted(pair.values(), key=lambda row: row["position"])
+            ]
+            raw_text = html.escape(json.dumps(raw_rows, ensure_ascii=False, indent=2))
+            raw_link = f"<details><summary>{scenario}</summary><p>{description}</p><pre>{raw_text}</pre></details>"
+            rows.append(
+                f"<tr><td>{codec}</td><td>{mb}</td><td>{data['rows']:,}</td><td>{raw_link}</td>"
+                f"<td>{summary('product', pairs)}</td><td>{summary('reference', pairs)}</td>"
+                f"<td>{f'{ratio:.3f}×' if ratio is not None else '—'}</td><td>{status}</td></tr>"
+            )
+
+    title = "ftr-io · smoke" if session["smoke"] else "ftr-io · benchmark"
+    metadata_text = html.escape(json.dumps(session, ensure_ascii=False, indent=2))
+    args.file.write_text(f"""<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>{title}</title>
+<style>
+:root {{color-scheme: dark}} body {{font: 15px system-ui; margin: 2rem auto; padding: 0 1rem; max-width: 90rem}}
+table {{border-collapse: collapse; width: 100%}} td, th {{text-align: left; padding: .5rem; border-bottom: 1px solid #444;
+vertical-align: top}} th {{background: #23252c}} summary {{cursor: pointer}} pre {{overflow: auto; max-width: 48vw}}
+.scroll {{overflow-x: auto}}
+</style>
+<h1>{title}</h1>
+<p>MB — целевой размер входного FTR (1 MB = 1 000 000 B). В ячейке приведены медиана и диапазон времени,
+фактические bytes и максимум peak RSS измеренных повторов. Отношение — медиана времени эталона
+к времени ftr-io по парам. Нажмите на сценарий для просмотра каждого повтора, включая прогрев.</p>
+<p>Шум — MAD выше 5% медианы хотя бы у одной стороны. Победа требует ускорения более 5% в каждой
+проверенной паре при полном числе повторов. Для проигрыша применяется обратный порог. Smoke проверяет
+работу harness.</p>
+<details><summary>Условия запуска</summary><pre>{metadata_text}</pre></details>
+<div class="scroll"><table>
+<thead><tr><th>Codec</th><th>MB</th><th>Транзакции</th><th>Сценарий</th><th>ftr-io</th>
+<th>Эталон</th><th>Отношение</th><th>Вывод</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></div>
+</html>
+""", encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the FTR benchmark matrix on Linux.")
+    sub = parser.add_subparsers(dest="action", required=True)
+    for action in ("prepare", "measure"):
+        command_parser = sub.add_parser(action)
+        command_parser.add_argument("work", type=lambda value: Path(value).resolve())
+        command_parser.add_argument("--suite", default="fixtures")
+        command_parser.add_argument("--codec", choices=CODECS, action="append")
+        command_parser.add_argument("--mb", type=int, choices=SIZES)
+        if action == "prepare":
+            command_parser.add_argument("--smoke-rows", type=int)
+            command_parser.set_defaults(run=prepare)
+        else:
+            command_parser.add_argument("--scenario", choices=[*READ, *WRITE], action="append")
+            command_parser.add_argument("--repeats", type=int, default=5)
+            command_parser.add_argument("--output", default="measurements")
+            command_parser.set_defaults(run=measure)
+    render_parser = sub.add_parser("report")
+    render_parser.add_argument("directory", type=Path)
+    render_parser.add_argument("file", type=Path)
+    render_parser.set_defaults(run=report)
+    args = parser.parse_args()
+    if getattr(args, "repeats", 1) < 1:
+        parser.error("--repeats must be at least one")
+    smoke_rows = getattr(args, "smoke_rows", None)
+    if smoke_rows is not None and (smoke_rows < 128 or smoke_rows % 8 or args.mb != 1):
+        parser.error("--smoke-rows requires --mb 1 and a multiple of eight of at least 128")
+    args.run(args)
+
+
+if __name__ == "__main__":
+    main()
