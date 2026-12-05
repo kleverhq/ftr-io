@@ -406,6 +406,17 @@ fn malformed_transaction_fields_report_the_offending_offset() {
             &[0x81, 0x82, 0xc6, 0x84, 1, 7, 2, 10, 0xc7, 0x83, 4, 4, 0xf6][..],
             12,
         ),
+        (
+            &[0x81, 0x82, 0xc6, 0x84, 1, 7, 2, 10, 0xc7, 0x83, 4, 2, 0x1c][..],
+            12,
+        ),
+        (
+            &[
+                0x81, 0x82, 0xc6, 0x84, 1, 7, 2, 10, 0xc7, 0x83, 4, 2, 0x1b, 0x80, 0, 0, 0, 0, 0,
+                0, 0,
+            ][..],
+            12,
+        ),
     ] {
         for compressed in [false, true] {
             let mut out = prefix();

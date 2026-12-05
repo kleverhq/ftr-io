@@ -98,7 +98,12 @@ impl<R: BufRead> Decoder<R> {
             25 => u16::from_be_bytes(self.bytes()?).into(),
             26 => u32::from_be_bytes(self.bytes()?).into(),
             27 => u64::from_be_bytes(self.bytes()?),
-            _ => return Err(self.format("invalid CBOR argument")),
+            _ => {
+                return Err(Error::Format {
+                    offset: self.chunk_offset.unwrap_or(self.position - 1),
+                    message: "invalid CBOR argument".into(),
+                });
+            }
         };
         Ok(value)
     }
@@ -134,9 +139,11 @@ impl<R: BufRead> Decoder<R> {
     }
 
     pub(crate) fn i64(&mut self) -> Result<i64> {
-        self.integer()?
-            .try_into()
-            .map_err(|_| self.format("integer outside i64"))
+        let offset = self.offset();
+        self.integer()?.try_into().map_err(|_| Error::Format {
+            offset,
+            message: "integer outside i64".into(),
+        })
     }
 
     pub(crate) fn tag(&mut self) -> Result<u64> {
