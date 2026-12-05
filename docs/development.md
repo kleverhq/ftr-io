@@ -8,3 +8,5 @@ Install Docker and the Dev Container CLI on the host. Open this directory as a d
 ```
 
 The pull request workflow runs the same `just ci` recipe. It checks formatting, runs Clippy and tests, and builds the library documentation.
+
+After a container configuration change, use `./dev --recreate just ci`.

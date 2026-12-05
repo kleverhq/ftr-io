@@ -1,15 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+recreate=false
+if [[ ${1:-} == --recreate ]]; then
+    recreate=true
+    shift
+fi
 if (( $# == 0 )); then
-    echo "usage: ./dev <command> [args...]" >&2
+    echo "usage: ./dev [--recreate] <command> [args...]" >&2
     exit 2
 fi
 
 root=$(git rev-parse --show-toplevel)
 config="$root/.devcontainer/devcontainer.json"
-args=(--workspace-folder "$root" --config "$config")
+worktree_id=$(printf '%s' "$root" | sha256sum | cut -d' ' -f1)
 fingerprint=$(sha256sum "$config" "$root/.devcontainer/Dockerfile" | sha256sum | cut -d' ' -f1)
-args+=(--id-label "ftr-io.config=$fingerprint")
-devcontainer up "${args[@]}" >/dev/null
+workspace_label="ftr-io.workspace=$worktree_id"
+config_label="ftr-io.config=$fingerprint"
+ids=$(docker ps -aq --filter "label=$workspace_label")
+if [[ -n $ids ]]; then
+    mapfile -t containers <<< "$ids"
+    if "$recreate"; then
+        docker rm -f "${containers[@]}" >/dev/null
+    elif (( ${#containers[@]} != 1 )) ||
+        [[ $(docker inspect --format '{{ index .Config.Labels "ftr-io.config" }}' "${containers[0]}") != "$fingerprint" ]]; then
+        echo "error: run ./dev --recreate after a container configuration change" >&2
+        exit 1
+    fi
+fi
+
+args=(--workspace-folder "$root" --config "$config"
+      --id-label "$workspace_label" --id-label "$config_label")
+up=("${args[@]}")
+git_common=$(git rev-parse --path-format=absolute --git-common-dir)
+if [[ $git_common != "$root/.git" ]]; then
+    up+=(--mount "type=bind,source=$git_common,target=$git_common")
+fi
+devcontainer up "${up[@]}" >/dev/null
 exec devcontainer exec "${args[@]}" "$@"
