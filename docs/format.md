@@ -8,4 +8,4 @@ The supported chunk pairs are dictionary 8/9, directory 10/11, transactions 12/1
 
 The reader accepts up to 64 MiB per raw chunk. The encoded LZ4 limit is the compression bound for that size. The dictionary can contain up to 64 MiB of UTF-8 data and 1,048,576 entries. The combined stream and generator limit is 1,048,576 entries. The index accepts 2,097,152 transaction and relation chunks in total. A transaction can have up to 262,144 attributes. An application can bound its result storage by consuming iterators without accumulating results.
 
-The writer stays within these limits. It uses a dense dictionary and one shared buffer budget for completed transactions and relations. Each transaction block contains one stream. Finishing writes the last chunks, the container break, and flushes the output.
+The writer stays within these limits. It reserves one index entry for each open transaction and uses one shared buffer budget for completed transactions and relations. Each transaction block contains one stream. Finishing writes the last chunks, the container break, and flushes the output.

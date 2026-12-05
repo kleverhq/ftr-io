@@ -129,15 +129,9 @@ impl<W: Write> Writer<W> {
     pub fn begin(&mut self, generator: GeneratorId, start: Tick) -> Result<TxHandle> {
         self.out.healthy()?;
         let key = self.next_key(generator)?;
-        if self.index_entries() == MAX_INDEX_ENTRIES {
-            let minimum = TxRecord {
-                key,
-                generator,
-                start,
-                end: start,
-            };
-            self.plan_record(Some(key.stream), minimum.len(0, 0))?;
-        }
+        // Reserve one index entry so a successful begin can always emit a
+        // block at end, regardless of the other transactions and relations.
+        self.check_index_entries(self.open.len() + 1)?;
         self.open.insert(
             key.id,
             OpenTx {
@@ -181,6 +175,7 @@ impl<W: Write> Writer<W> {
         self.prepare_record(
             Some(record.key.stream),
             record.len(open.count, open.attributes.len()),
+            self.open.len() - 1,
         )?;
         let open = self.open.remove(&tx.key.id).expect("open transaction");
         self.append_transaction(record, open.count, &open.attributes)
@@ -213,6 +208,7 @@ impl<W: Write> Writer<W> {
             writer.prepare_record(
                 Some(key.stream),
                 record.len(attributes.len(), encoded.len()),
+                writer.open.len(),
             )?;
             writer.append_transaction(record, attributes.len(), &encoded)?;
             Ok(writer.issue(key))
@@ -242,6 +238,7 @@ impl<W: Write> Writer<W> {
             writer.prepare_record(
                 None,
                 1 + fields.into_iter().map(wire::head_len).sum::<usize>(),
+                writer.open.len(),
             )?;
             if writer.relations.is_empty() {
                 writer.relations.push(wire::ARRAY);
@@ -333,19 +330,21 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    // A stream identifies a transaction block. None identifies the relation chunk.
-    fn prepare_record(&mut self, stream: Option<StreamId>, record_len: usize) -> Result<()> {
-        if self.plan_record(stream, record_len)? {
-            self.flush_ready()?;
+    fn check_index_entries(&self, extra: usize) -> Result<()> {
+        let pending = self.blocks.len() + usize::from(!self.relations.is_empty());
+        if self.emitted_chunks + pending + extra > MAX_INDEX_ENTRIES {
+            return Err(limit("indexed chunk count"));
         }
         Ok(())
     }
 
-    fn index_entries(&self) -> usize {
-        self.emitted_chunks + self.blocks.len() + usize::from(!self.relations.is_empty())
-    }
-
-    fn plan_record(&self, stream: Option<StreamId>, record_len: usize) -> Result<bool> {
+    // A stream identifies a transaction block. None identifies the relation chunk.
+    fn prepare_record(
+        &mut self,
+        stream: Option<StreamId>,
+        record_len: usize,
+        reserved: usize,
+    ) -> Result<()> {
         let standalone_len = record_len + ARRAY_OVERHEAD;
         if standalone_len > MAX_CHUNK {
             return Err(limit("record exceeds chunk size"));
@@ -357,10 +356,11 @@ impl<W: Write> Writer<W> {
         };
         let extra = if existing { record_len } else { standalone_len };
         let split = self.ready_bytes != 0 && self.ready_bytes + extra > PORTION;
-        if self.index_entries() + usize::from(split || !existing) > MAX_INDEX_ENTRIES {
-            return Err(limit("indexed chunk count"));
+        self.check_index_entries(reserved + usize::from(split || !existing))?;
+        if split {
+            self.flush_ready()?;
         }
-        Ok(split)
+        Ok(())
     }
 
     fn append_transaction(
@@ -550,17 +550,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn begin_checks_whether_a_record_can_fit_at_the_index_limit() -> Result<()> {
+    fn open_transactions_reserve_room_at_the_index_limit() -> Result<()> {
         let mut writer = Writer::new(Vec::new(), -9, Compression::None)?;
         let first = writer.add_stream("first", "test")?;
         let second = writer.add_stream("second", "test")?;
         let g1 = writer.add_generator(first, "tx")?;
         let g2 = writer.add_generator(second, "tx")?;
-        writer.emitted_chunks = MAX_INDEX_ENTRIES - 1;
+        writer.emitted_chunks = MAX_INDEX_ENTRIES - 2;
+        let tx = writer.begin(g2, 0)?;
         writer.write_transaction(g1, 0, 0, Vec::new())?;
 
+        assert!(matches!(writer.begin(g1, 0), Err(Error::Limit { .. })));
         assert!(matches!(writer.begin(g2, 0), Err(Error::Limit { .. })));
-        let tx = writer.begin(g1, 0)?;
+        assert!(matches!(
+            writer.relate("edge", &tx, &tx),
+            Err(Error::Limit { .. })
+        ));
+        writer.write_transaction(g1, 0, 0, Vec::new())?;
         writer.end(&tx, 0)?;
         writer.finish()?;
         Ok(())
