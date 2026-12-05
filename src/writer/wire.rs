@@ -9,6 +9,7 @@ use crate::{Compression, Error, Result};
 
 pub(super) const ARRAY: u8 = 0x9f;
 pub(super) const BREAK: u8 = 0xff;
+pub(super) const MAX_SCALAR_BYTES: usize = 9;
 
 #[inline]
 pub(super) fn head_len(value: u64) -> usize {
@@ -23,21 +24,37 @@ pub(super) fn head_len(value: u64) -> usize {
 
 #[inline]
 pub(super) fn head(out: &mut Vec<u8>, major: u8, value: u64) {
+    let mut bytes = [0; MAX_SCALAR_BYTES];
+    let len = encode_head(&mut bytes, major, value);
+    out.extend_from_slice(&bytes[..len]);
+}
+
+#[inline]
+pub(super) fn encode_head(out: &mut [u8], major: u8, value: u64) -> usize {
     let base = major << 5;
     match value {
-        0..=23 => out.push(base | value as u8),
-        24..=0xff => out.extend_from_slice(&[base | 24, value as u8]),
+        0..=23 => {
+            out[0] = base | value as u8;
+            1
+        }
+        24..=0xff => {
+            out[..2].copy_from_slice(&[base | 24, value as u8]);
+            2
+        }
         0x100..=0xffff => {
-            out.push(base | 25);
-            out.extend_from_slice(&(value as u16).to_be_bytes());
+            out[0] = base | 25;
+            out[1..3].copy_from_slice(&(value as u16).to_be_bytes());
+            3
         }
         0x1_0000..=0xffff_ffff => {
-            out.push(base | 26);
-            out.extend_from_slice(&(value as u32).to_be_bytes());
+            out[0] = base | 26;
+            out[1..5].copy_from_slice(&(value as u32).to_be_bytes());
+            5
         }
         _ => {
-            out.push(base | 27);
-            out.extend_from_slice(&value.to_be_bytes());
+            out[0] = base | 27;
+            out[1..9].copy_from_slice(&value.to_be_bytes());
+            9
         }
     }
 }
@@ -48,23 +65,25 @@ pub(super) fn uint(out: &mut Vec<u8>, value: u64) {
 }
 
 #[inline]
-pub(super) fn int(out: &mut Vec<u8>, value: i64) {
+pub(super) fn encode_int(out: &mut [u8], value: i64) -> usize {
     if value < 0 {
-        head(out, 1, !value as u64);
+        encode_head(out, 1, !value as u64)
     } else {
-        uint(out, value as u64);
+        encode_head(out, 0, value as u64)
     }
 }
 
 #[inline]
-pub(super) fn float(out: &mut Vec<u8>, value: f64) {
+pub(super) fn encode_float(out: &mut [u8], value: f64) -> usize {
     let narrow = value as f32;
     if f64::from(narrow).to_bits() == value.to_bits() && !value.is_nan() {
-        out.push(0xfa);
-        out.extend_from_slice(&narrow.to_be_bytes());
+        out[0] = 0xfa;
+        out[1..5].copy_from_slice(&narrow.to_be_bytes());
+        5
     } else {
-        out.push(0xfb);
-        out.extend_from_slice(&value.to_be_bytes());
+        out[0] = 0xfb;
+        out[1..9].copy_from_slice(&value.to_be_bytes());
+        9
     }
 }
 
@@ -85,7 +104,9 @@ struct Compressor {
 impl<W: Write> Output<W> {
     pub(super) fn new(out: W, timescale_exp: i64, compression: Compression) -> Result<Self> {
         let mut info = vec![0x82];
-        int(&mut info, timescale_exp);
+        let mut scale = [0; MAX_SCALAR_BYTES];
+        let len = encode_int(&mut scale, timescale_exp);
+        info.extend_from_slice(&scale[..len]);
         head(&mut info, 6, 1);
         match SystemTime::now().duration_since(UNIX_EPOCH) {
             Ok(duration) => uint(&mut info, duration.as_secs()),

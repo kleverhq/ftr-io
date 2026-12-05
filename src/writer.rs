@@ -553,16 +553,24 @@ fn encode_attribute(dict: &mut Dictionary, out: &mut Vec<u8>, attr: &Attribute) 
         Phase::End => 9,
     };
 
-    wire::head(out, 6, phase);
-    wire::head(out, 4, 3);
-    wire::uint(out, name);
-    wire::uint(out, type_id);
-    match data {
-        Bool(value) => out.push(0xf4 + u8::from(value)),
-        Uint(value) => wire::uint(out, value),
-        Int(value) => wire::int(out, value),
-        Float(value) => wire::float(out, value),
-    }
+    // The tag, array header, and type ID each occupy one byte.
+    let mut record = [0; 3 + 2 * wire::MAX_SCALAR_BYTES];
+    record[0] = 0xc0 | phase;
+    record[1] = 0x83;
+    let type_offset = 2 + wire::encode_head(&mut record[2..], 0, name);
+    record[type_offset] = type_id;
+    let value_offset = type_offset + 1;
+    let encoded = &mut record[value_offset..];
+    let value_len = match data {
+        Bool(value) => {
+            encoded[0] = 0xf4 + u8::from(value);
+            1
+        }
+        Uint(value) => wire::encode_head(encoded, 0, value),
+        Int(value) => wire::encode_int(encoded, value),
+        Float(value) => wire::encode_float(encoded, value),
+    };
+    out.extend_from_slice(&record[..value_offset + value_len]);
     Ok(())
 }
 
