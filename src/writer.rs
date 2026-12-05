@@ -129,6 +129,15 @@ impl<W: Write> Writer<W> {
     pub fn begin(&mut self, generator: GeneratorId, start: Tick) -> Result<TxHandle> {
         self.out.healthy()?;
         let key = self.next_key(generator)?;
+        if self.index_entries() == MAX_INDEX_ENTRIES {
+            let minimum = TxRecord {
+                key,
+                generator,
+                start,
+                end: start,
+            };
+            self.plan_record(Some(key.stream), minimum.len(0, 0))?;
+        }
         self.open.insert(
             key.id,
             OpenTx {
@@ -326,6 +335,17 @@ impl<W: Write> Writer<W> {
 
     // A stream identifies a transaction block. None identifies the relation chunk.
     fn prepare_record(&mut self, stream: Option<StreamId>, record_len: usize) -> Result<()> {
+        if self.plan_record(stream, record_len)? {
+            self.flush_ready()?;
+        }
+        Ok(())
+    }
+
+    fn index_entries(&self) -> usize {
+        self.emitted_chunks + self.blocks.len() + usize::from(!self.relations.is_empty())
+    }
+
+    fn plan_record(&self, stream: Option<StreamId>, record_len: usize) -> Result<bool> {
         let standalone_len = record_len + ARRAY_OVERHEAD;
         if standalone_len > MAX_CHUNK {
             return Err(limit("record exceeds chunk size"));
@@ -337,15 +357,10 @@ impl<W: Write> Writer<W> {
         };
         let extra = if existing { record_len } else { standalone_len };
         let split = self.ready_bytes != 0 && self.ready_bytes + extra > PORTION;
-        let pending = self.blocks.len() + usize::from(!self.relations.is_empty());
-        if self.emitted_chunks + pending + usize::from(split || !existing) > MAX_INDEX_ENTRIES {
+        if self.index_entries() + usize::from(split || !existing) > MAX_INDEX_ENTRIES {
             return Err(limit("indexed chunk count"));
         }
-
-        if split {
-            self.flush_ready()?;
-        }
-        Ok(())
+        Ok(split)
     }
 
     fn append_transaction(
@@ -527,5 +542,27 @@ fn invalid_state(message: &str) -> Error {
 fn limit(message: &str) -> Error {
     Error::Limit {
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn begin_checks_whether_a_record_can_fit_at_the_index_limit() -> Result<()> {
+        let mut writer = Writer::new(Vec::new(), -9, Compression::None)?;
+        let first = writer.add_stream("first", "test")?;
+        let second = writer.add_stream("second", "test")?;
+        let g1 = writer.add_generator(first, "tx")?;
+        let g2 = writer.add_generator(second, "tx")?;
+        writer.emitted_chunks = MAX_INDEX_ENTRIES - 1;
+        writer.write_transaction(g1, 0, 0, Vec::new())?;
+
+        assert!(matches!(writer.begin(g2, 0), Err(Error::Limit { .. })));
+        let tx = writer.begin(g1, 0)?;
+        writer.end(&tx, 0)?;
+        writer.finish()?;
+        Ok(())
     }
 }
