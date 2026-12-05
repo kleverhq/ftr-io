@@ -17,6 +17,8 @@ mod wire;
 use dictionary::Dictionary;
 
 const PORTION: usize = 256 * 1024;
+const MAX_SPARE_BLOCKS: usize = 8;
+const MAX_SPARE_BLOCK_CAPACITY: usize = 64 * 1024;
 const METADATA_PORTION: usize = 64 * 1024;
 const ARRAY_OVERHEAD: usize = 2;
 const MAX_REUSED_OPEN_ATTR_BYTES: usize = 128;
@@ -63,6 +65,7 @@ pub struct Writer<W> {
     dictionary: Dictionary,
     directory: Vec<u8>,
     blocks: BTreeMap<u64, TxBlock>,
+    spare_blocks: Vec<Vec<u8>>,
     relations: Vec<u8>,
     ready_bytes: usize,
     emitted_chunks: usize,
@@ -103,6 +106,7 @@ impl<W: Write> Writer<W> {
             dictionary: Dictionary::default(),
             directory: Vec::new(),
             blocks: BTreeMap::new(),
+            spare_blocks: Vec::new(),
             relations: Vec::new(),
             ready_bytes: 0,
             emitted_chunks: 0,
@@ -409,10 +413,12 @@ impl<W: Write> Writer<W> {
     ) -> Result<()> {
         let block = self.blocks.entry(record.key.stream.0).or_insert_with(|| {
             self.ready_bytes += ARRAY_OVERHEAD;
+            let mut payload = self.spare_blocks.pop().unwrap_or_default();
+            payload.push(wire::ARRAY);
             TxBlock {
                 min_start: record.start,
                 max_end: record.end,
-                payload: vec![wire::ARRAY],
+                payload,
             }
         });
         block.min_start = block.min_start.min(record.start);
@@ -450,6 +456,12 @@ impl<W: Write> Writer<W> {
                 &block.payload,
             )?;
             self.emitted_chunks += 1;
+            if self.spare_blocks.len() < MAX_SPARE_BLOCKS
+                && block.payload.capacity() <= MAX_SPARE_BLOCK_CAPACITY
+            {
+                block.payload.clear();
+                self.spare_blocks.push(block.payload);
+            }
         }
         if !self.relations.is_empty() {
             self.relations.push(wire::BREAK);
