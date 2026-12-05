@@ -14,6 +14,21 @@ use crate::{
 };
 
 /// An indexed reader for a complete, immutable FTR source.
+///
+/// ```no_run
+/// use ftr_io::{Reader, TxFilter};
+///
+/// let mut trace = Reader::open("capture.ftr")?;
+/// let filter = TxFilter {
+///     overlap: Some(100..=180),
+///     ..TxFilter::default()
+/// };
+/// for tx in trace.transactions(filter)? {
+///     let tx = tx?;
+///     println!("{:?} {}..={}", tx.key, tx.start, tx.end);
+/// }
+/// # Ok::<(), ftr_io::Error>(())
+/// ```
 pub struct Reader<R> {
     source: BufReader<R>,
     info: Info,

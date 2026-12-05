@@ -171,6 +171,20 @@ fn does_not_narrow_unsupported_type_ids() {
 }
 
 #[test]
+fn distinguishes_an_unknown_epoch_tag_from_a_missing_tag() {
+    let unknown = complete(file(&[0x82, 0x28, 0xd8, 100, 0]));
+    assert!(matches!(
+        Reader::new(Cursor::new(unknown)),
+        Err(Error::Unsupported { offset: 7, .. })
+    ));
+    let missing = complete(file(&[0x82, 0x28, 0]));
+    assert!(matches!(
+        Reader::new(Cursor::new(missing)),
+        Err(Error::Format { offset: 7, .. })
+    ));
+}
+
+#[test]
 fn rejects_unknown_streams_and_inverted_intervals_before_iteration() {
     let mut reader = Reader::new(Cursor::new(complete(prefix()))).unwrap();
     assert!(reader.info().block_time_bounds.is_none());

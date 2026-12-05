@@ -104,9 +104,13 @@ impl<R: BufRead> Decoder<R> {
     }
 
     fn head(&mut self, major: u8) -> Result<u8> {
+        let offset = self.offset();
         let head = self.bytes::<1>()?[0];
         if head >> 5 != major {
-            return Err(self.format("unexpected CBOR major type"));
+            return Err(Error::Format {
+                offset,
+                message: "unexpected CBOR major type".into(),
+            });
         }
         Ok(head)
     }
@@ -137,10 +141,19 @@ impl<R: BufRead> Decoder<R> {
     }
 
     pub(crate) fn expect_tag(&mut self, expected: u64) -> Result<()> {
-        if self.tag()? != expected {
-            return Err(self.format(format!("expected CBOR tag {expected}")));
+        let offset = self.offset();
+        let tag = self.tag()?;
+        match tag {
+            tag if tag == expected => Ok(()),
+            1 | 6..=17 | 55799 => Err(Error::Format {
+                offset,
+                message: format!("expected CBOR tag {expected}, found {tag}"),
+            }),
+            _ => Err(Error::Unsupported {
+                offset,
+                message: format!("unknown CBOR tag {tag}"),
+            }),
         }
-        Ok(())
     }
 
     pub(crate) fn items(&mut self, major: u8) -> Result<Items> {
