@@ -1,22 +1,39 @@
 use std::{collections::HashMap, io::Write, sync::Arc};
 
+use foldhash::fast::RandomState;
+
 use crate::{
     Result,
     profile::{MAX_CHUNK, MAX_DICTIONARY_BYTES, MAX_DICTIONARY_ENTRIES},
 };
 
-use super::{PORTION, limit, wire};
+use super::{METADATA_PORTION, limit, wire};
 
 #[derive(Default)]
 pub(super) struct Dictionary {
-    ids: HashMap<Arc<str>, u64>,
+    ids: HashMap<Arc<str>, u64, RandomState>,
     entries: Vec<Arc<str>>,
+    attribute_ids: [Option<(Arc<str>, u64)>; 16],
     bytes: usize,
     emitted: usize,
     payload: Vec<u8>,
 }
 
 impl Dictionary {
+    #[inline]
+    pub(super) fn attribute_id(&mut self, text: &Arc<str>) -> Result<u64> {
+        // Skip low address bits to distribute aligned allocations across slots.
+        let slot = (text.as_ptr() as usize >> 4) % self.attribute_ids.len();
+        if let Some((cached, id)) = &self.attribute_ids[slot]
+            && Arc::ptr_eq(text, cached)
+        {
+            return Ok(*id);
+        }
+        let id = self.id(text)?;
+        self.attribute_ids[slot] = Some((Arc::clone(text), id));
+        Ok(id)
+    }
+
     pub(super) fn id(&mut self, text: &str) -> Result<u64> {
         if let Some(&id) = self.ids.get(text) {
             return Ok(id);
@@ -46,6 +63,14 @@ impl Dictionary {
     }
 
     pub(super) fn rollback(&mut self, checkpoint: usize) {
+        for entry in &mut self.attribute_ids {
+            if entry
+                .as_ref()
+                .is_some_and(|(_, id)| *id >= checkpoint as u64)
+            {
+                *entry = None;
+            }
+        }
         while self.entries.len() > checkpoint {
             let text = self.entries.pop().expect("entry after checkpoint");
             self.ids.remove(text.as_ref());
@@ -60,7 +85,8 @@ impl Dictionary {
             for (index, text) in self.entries.iter().enumerate().skip(self.emitted) {
                 let len = Self::entry_len(index, text);
                 let count = index - self.emitted + 1;
-                if count > 1 && wire::head_len(count as u64) + entries_len + len > PORTION {
+                if count > 1 && wire::head_len(count as u64) + entries_len + len > METADATA_PORTION
+                {
                     break;
                 }
                 entries_len += len;
@@ -83,5 +109,29 @@ impl Dictionary {
 
     fn entry_len(index: usize, text: &str) -> usize {
         wire::head_len(index as u64) + wire::head_len(text.len() as u64) + text.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attribute_cache_uses_content_and_discards_rolled_back_ids() -> Result<()> {
+        let mut dictionary = Dictionary::default();
+        let name: Arc<str> = "name".into();
+        let same_text: Arc<str> = "name".into();
+
+        assert_eq!(dictionary.attribute_id(&name)?, 0);
+        assert_eq!(dictionary.attribute_id(&same_text)?, 0);
+        let checkpoint = dictionary.checkpoint();
+        let discarded: Arc<str> = "discarded".into();
+        assert_eq!(dictionary.attribute_id(&discarded)?, 1);
+        dictionary.rollback(checkpoint);
+
+        assert_eq!(dictionary.id("replacement")?, 1);
+        assert_eq!(dictionary.attribute_id(&discarded)?, 2);
+        assert_eq!(dictionary.attribute_id(&discarded)?, 2);
+        Ok(())
     }
 }

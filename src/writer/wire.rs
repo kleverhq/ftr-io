@@ -3,11 +3,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use lz4_flex::block::{CompressTable, compress_into_with_table, get_maximum_output_size};
+
 use crate::{Compression, Error, Result};
 
 pub(super) const ARRAY: u8 = 0x9f;
 pub(super) const BREAK: u8 = 0xff;
 
+#[inline]
 pub(super) fn head_len(value: u64) -> usize {
     match value {
         0..=23 => 1,
@@ -18,6 +21,7 @@ pub(super) fn head_len(value: u64) -> usize {
     }
 }
 
+#[inline]
 pub(super) fn head(out: &mut Vec<u8>, major: u8, value: u64) {
     let base = major << 5;
     match value {
@@ -38,10 +42,12 @@ pub(super) fn head(out: &mut Vec<u8>, major: u8, value: u64) {
     }
 }
 
+#[inline]
 pub(super) fn uint(out: &mut Vec<u8>, value: u64) {
     head(out, 0, value);
 }
 
+#[inline]
 pub(super) fn int(out: &mut Vec<u8>, value: i64) {
     if value < 0 {
         head(out, 1, !value as u64);
@@ -50,6 +56,7 @@ pub(super) fn int(out: &mut Vec<u8>, value: i64) {
     }
 }
 
+#[inline]
 pub(super) fn float(out: &mut Vec<u8>, value: f64) {
     let narrow = value as f32;
     if f64::from(narrow).to_bits() == value.to_bits() && !value.is_nan() {
@@ -65,7 +72,14 @@ pub(super) struct Output<W> {
     out: W,
     compression: Compression,
     header: Vec<u8>,
+    compressor: Option<Compressor>,
     failed: Option<io::ErrorKind>,
+}
+
+#[derive(Default)]
+struct Compressor {
+    table: CompressTable,
+    buffer: Vec<u8>,
 }
 
 impl<W: Write> Output<W> {
@@ -89,6 +103,7 @@ impl<W: Write> Output<W> {
             out,
             compression,
             header: Vec::with_capacity(48),
+            compressor: None,
             failed: None,
         };
         head(&mut writer.header, 6, 55799);
@@ -124,11 +139,17 @@ impl<W: Write> Output<W> {
                 uint(&mut self.header, field);
             }
         }
-        let packed;
         let bytes = if compressed {
             uint(&mut self.header, payload.len() as u64);
-            packed = lz4_flex::block::compress(payload);
-            &packed
+            let compressor = self.compressor.get_or_insert_with(Compressor::default);
+            let bound = get_maximum_output_size(payload.len());
+            if compressor.buffer.len() < bound {
+                compressor.buffer.resize(bound, 0);
+            }
+            let len =
+                compress_into_with_table(payload, &mut compressor.buffer, &mut compressor.table)
+                    .expect("LZ4 output buffer holds the compression bound");
+            &compressor.buffer[..len]
         } else {
             payload
         };

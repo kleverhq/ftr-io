@@ -1,9 +1,9 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     fs::File,
     io::Write,
     path::Path,
-    sync::Arc,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use crate::{
@@ -16,8 +16,11 @@ mod wire;
 
 use dictionary::Dictionary;
 
-const PORTION: usize = 64 * 1024;
+const PORTION: usize = 256 * 1024;
+const METADATA_PORTION: usize = 64 * 1024;
 const ARRAY_OVERHEAD: usize = 2;
+// Session IDs stay valid in handles after a writer is dropped.
+static NEXT_ORIGIN: AtomicUsize = AtomicUsize::new(0);
 
 /// A transaction handle issued by one writer.
 ///
@@ -25,8 +28,9 @@ const ARRAY_OVERHEAD: usize = 2;
 /// even after the transaction ends.
 #[derive(Debug)]
 pub struct TxHandle {
-    origin: Arc<()>,
+    origin: usize,
     key: TxKey,
+    slot: Option<usize>,
 }
 
 /// A synchronous FTR writer.
@@ -48,17 +52,20 @@ pub struct TxHandle {
 /// ```
 pub struct Writer<W> {
     out: wire::Output<W>,
-    origin: Arc<()>,
+    origin: usize,
     streams: u64,
     generators: Vec<StreamId>,
     next_tx: u64,
-    open: HashMap<TxId, OpenTx>,
+    slots: Vec<OpenSlot>,
+    free_slot: Option<usize>,
+    open_count: usize,
     dictionary: Dictionary,
     directory: Vec<u8>,
     blocks: BTreeMap<u64, TxBlock>,
     relations: Vec<u8>,
     ready_bytes: usize,
     emitted_chunks: usize,
+    // Keep at most one spare buffer across bulk writes and open slots.
     attribute_buffer: Vec<u8>,
 }
 
@@ -80,13 +87,18 @@ impl Writer<File> {
 impl<W: Write> Writer<W> {
     /// Write the FTR header to a destination. One tick is `10^timescale_exp` seconds.
     pub fn new(out: W, timescale_exp: i64, compression: Compression) -> Result<Self> {
+        let origin = NEXT_ORIGIN
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| limit("writer ID space"))?;
         Ok(Self {
             out: wire::Output::new(out, timescale_exp, compression)?,
-            origin: Arc::new(()),
+            origin,
             streams: 0,
             generators: Vec::new(),
             next_tx: 0,
-            open: HashMap::new(),
+            slots: Vec::new(),
+            free_slot: None,
+            open_count: 0,
             dictionary: Dictionary::default(),
             directory: Vec::new(),
             blocks: BTreeMap::new(),
@@ -131,17 +143,27 @@ impl<W: Write> Writer<W> {
         let key = self.next_key(generator)?;
         // Reserve one index entry so a successful begin can always emit a
         // block at end, regardless of the other transactions and relations.
-        self.check_index_entries(self.open.len() + 1)?;
-        self.open.insert(
-            key.id,
-            OpenTx {
-                generator,
-                start,
-                count: 0,
-                attributes: Vec::new(),
-            },
-        );
-        Ok(self.issue(key))
+        self.check_index_entries(self.open_count + 1)?;
+        let open = OpenSlot::Active(OpenTx {
+            id: key.id,
+            generator,
+            start,
+            count: 0,
+            attributes: std::mem::take(&mut self.attribute_buffer),
+        });
+        let slot = if let Some(slot) = self.free_slot {
+            let OpenSlot::Free(next) = std::mem::replace(&mut self.slots[slot], open) else {
+                unreachable!("free transaction slot");
+            };
+            self.free_slot = next;
+            slot
+        } else {
+            let slot = self.slots.len();
+            self.slots.push(open);
+            slot
+        };
+        self.open_count += 1;
+        Ok(self.issue(key, Some(slot)))
     }
 
     /// Append an attribute to an open transaction in call order.
@@ -149,10 +171,8 @@ impl<W: Write> Writer<W> {
         self.out.healthy()?;
         self.check_handle(tx)?;
         self.stage(|writer| {
-            let open = writer
-                .open
-                .get_mut(&tx.key.id)
-                .ok_or_else(closed_transaction)?;
+            let slot = tx.slot.ok_or_else(closed_transaction)?;
+            let open = writer.slots[slot].active(tx.key.id)?;
             check_attributes(open.count + 1)?;
             encode_attribute(&mut writer.dictionary, &mut open.attributes, &attr)?;
             open.count += 1;
@@ -164,7 +184,8 @@ impl<W: Write> Writer<W> {
     pub fn end(&mut self, tx: &TxHandle, end: Tick) -> Result<()> {
         self.out.healthy()?;
         self.check_handle(tx)?;
-        let open = self.open.get(&tx.key.id).ok_or_else(closed_transaction)?;
+        let slot = tx.slot.ok_or_else(closed_transaction)?;
+        let open = self.slots[slot].active(tx.key.id)?;
         check_time(open.start, end)?;
         let record = TxRecord {
             key: tx.key,
@@ -172,13 +193,21 @@ impl<W: Write> Writer<W> {
             start: open.start,
             end,
         };
-        self.prepare_record(
-            Some(record.key.stream),
-            record.len(open.count, open.attributes.len()),
-            self.open.len() - 1,
-        )?;
-        let open = self.open.remove(&tx.key.id).expect("open transaction");
-        self.append_transaction(record, open.count, &open.attributes)
+        let len = record.len(open.count, open.attributes.len());
+        self.prepare_record(Some(record.key.stream), len, self.open_count - 1)?;
+        let OpenSlot::Active(mut open) =
+            std::mem::replace(&mut self.slots[slot], OpenSlot::Free(self.free_slot))
+        else {
+            unreachable!("open transaction slot");
+        };
+        self.free_slot = Some(slot);
+        self.open_count -= 1;
+        let result = self.append_transaction(record, open.count, &open.attributes);
+        if open.attributes.capacity() > self.attribute_buffer.capacity() {
+            open.attributes.clear();
+            self.attribute_buffer = open.attributes;
+        }
+        result
     }
 
     /// Write a complete transaction and return a handle for relations.
@@ -208,10 +237,10 @@ impl<W: Write> Writer<W> {
             writer.prepare_record(
                 Some(key.stream),
                 record.len(attributes.len(), encoded.len()),
-                writer.open.len(),
+                writer.open_count,
             )?;
             writer.append_transaction(record, attributes.len(), &encoded)?;
-            Ok(writer.issue(key))
+            Ok(writer.issue(key, None))
         });
         encoded.clear();
         self.attribute_buffer = encoded;
@@ -238,7 +267,7 @@ impl<W: Write> Writer<W> {
             writer.prepare_record(
                 None,
                 1 + fields.into_iter().map(wire::head_len).sum::<usize>(),
-                writer.open.len(),
+                writer.open_count,
             )?;
             if writer.relations.is_empty() {
                 writer.relations.push(wire::ARRAY);
@@ -260,7 +289,7 @@ impl<W: Write> Writer<W> {
     /// writer, including on error.
     pub fn finish(mut self) -> Result<W> {
         self.out.healthy()?;
-        if !self.open.is_empty() {
+        if self.open_count != 0 {
             return Err(invalid_state("transactions are still open"));
         }
         self.flush_ready()?;
@@ -282,16 +311,17 @@ impl<W: Write> Writer<W> {
         })
     }
 
-    fn issue(&mut self, key: TxKey) -> TxHandle {
+    fn issue(&mut self, key: TxKey, slot: Option<usize>) -> TxHandle {
         self.next_tx += 1; // next_key checks the counter before a record is accepted.
         TxHandle {
-            origin: Arc::clone(&self.origin),
+            origin: self.origin,
             key,
+            slot,
         }
     }
 
     fn check_handle(&self, tx: &TxHandle) -> Result<()> {
-        if !Arc::ptr_eq(&self.origin, &tx.origin) {
+        if self.origin != tx.origin {
             return Err(invalid_state("handle belongs to another writer"));
         }
         Ok(())
@@ -324,7 +354,7 @@ impl<W: Write> Writer<W> {
         for field in fields {
             wire::uint(&mut self.directory, field);
         }
-        if self.directory.len() >= PORTION {
+        if self.directory.len() >= METADATA_PORTION {
             self.flush_metadata()?;
         }
         Ok(())
@@ -424,7 +454,23 @@ impl<W: Write> Writer<W> {
     }
 }
 
+enum OpenSlot {
+    Active(OpenTx),
+    Free(Option<usize>),
+}
+
+impl OpenSlot {
+    #[inline]
+    fn active(&mut self, id: TxId) -> Result<&mut OpenTx> {
+        match self {
+            Self::Active(tx) if tx.id == id => Ok(tx),
+            _ => Err(closed_transaction()),
+        }
+    }
+}
+
 struct OpenTx {
+    id: TxId,
     generator: GeneratorId,
     start: Tick,
     count: usize,
@@ -449,6 +495,7 @@ impl TxRecord {
         [self.key.id.0, self.generator.0, self.start, self.end]
     }
 
+    #[inline]
     fn len(&self, count: usize, attributes_len: usize) -> usize {
         wire::head_len(count as u64 + 1)
             + 2 // Tag 6 and the four-item array.
@@ -456,6 +503,7 @@ impl TxRecord {
             + attributes_len
     }
 
+    #[inline]
     fn encode(&self, out: &mut Vec<u8>, count: usize, attributes: &[u8]) {
         wire::head(out, 4, count as u64 + 1);
         out.extend_from_slice(&[0xc6, 0x84]);
@@ -473,8 +521,9 @@ enum AttrData {
     Float(f64),
 }
 
+#[inline]
 fn encode_attribute(dict: &mut Dictionary, out: &mut Vec<u8>, attr: &Attribute) -> Result<()> {
-    let name = dict.id(&attr.name)?;
+    let name = dict.attribute_id(&attr.name)?;
     use AttrData::{Bool, Float, Int, Uint};
     let (type_id, data) = match &attr.value {
         Value::Bool(value) => (0, Bool(*value)),

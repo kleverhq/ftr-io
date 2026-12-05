@@ -131,10 +131,10 @@ fn batches_share_budget_and_isolate_large_transactions() {
     let b = writer.add_generator(b, "gen").unwrap();
     let first = writer.write_transaction(a, 100, 110, vec![]).unwrap();
     let second = writer.write_transaction(b, 200, 220, vec![]).unwrap();
-    for _ in 0..6_000 {
+    for _ in 0..30_000 {
         writer.relate("edge", &first, &second).unwrap();
     }
-    for _ in 0..6_000 {
+    for _ in 0..30_000 {
         writer.write_transaction(a, 100, 110, vec![]).unwrap();
     }
 
@@ -144,7 +144,7 @@ fn batches_share_budget_and_isolate_large_transactions() {
         value: Value::Uint(u64::MAX),
     };
     writer
-        .write_transaction(a, 300, 330, vec![attr; 8_000])
+        .write_transaction(a, 300, 330, vec![attr; 23_000])
         .unwrap();
     let last = writer.write_transaction(a, 1, 2, vec![]).unwrap();
     writer.relate("edge", &last, &second).unwrap();
@@ -168,7 +168,7 @@ fn batches_share_budget_and_isolate_large_transactions() {
     assert_eq!(
         records
             .iter()
-            .filter(|chunk| chunk.payload.len() > 64 * 1024)
+            .filter(|chunk| chunk.payload.len() > 256 * 1024)
             .count(),
         1
     );
@@ -187,7 +187,7 @@ fn late_metadata_precedes_new_references() -> ftr_io::Result<()> {
         phase: Phase::Record,
         value: Value::Bool(true),
     };
-    writer.write_transaction(first_generator, 10, 20, vec![large_attr.clone(); 14_000])?;
+    writer.write_transaction(first_generator, 10, 20, vec![large_attr.clone(); 54_000])?;
 
     let late_stream = writer.add_stream("late", "kind")?;
     let late_generator = writer.add_generator(late_stream, "new")?;
@@ -199,7 +199,7 @@ fn late_metadata_precedes_new_references() -> ftr_io::Result<()> {
         value: Value::Text("x".repeat(70_000).into()),
     };
     writer.attribute(&late, late_attr.clone())?;
-    for _ in 0..14_000 {
+    for _ in 0..54_000 {
         writer.attribute(&late, large_attr.clone())?;
     }
     writer.end(&late, 110)?;
@@ -309,6 +309,36 @@ fn invalid_arguments_preserve_writer_state() {
 }
 
 #[test]
+fn closed_handles_cannot_modify_a_reused_slot() -> ftr_io::Result<()> {
+    let mut writer = Writer::new(Vec::new(), -12, Compression::None)?;
+    let stream = writer.add_stream("s", "k")?;
+    let generator = writer.add_generator(stream, "g")?;
+    let closed = writer.begin(generator, 0)?;
+    writer.end(&closed, 1)?;
+    let active = writer.begin(generator, 2)?;
+
+    assert!(matches!(
+        writer.end(&closed, 3),
+        Err(Error::InvalidState { .. })
+    ));
+    assert!(matches!(
+        writer.attribute(
+            &closed,
+            Attribute {
+                name: "closed".into(),
+                phase: Phase::Record,
+                value: Value::Bool(false),
+            }
+        ),
+        Err(Error::InvalidState { .. })
+    ));
+    writer.relate("edge", &closed, &active)?;
+    writer.end(&active, 3)?;
+    writer.finish()?;
+    Ok(())
+}
+
+#[test]
 fn event_and_bulk_paths_share_the_attribute_limit() {
     let mut writer = Writer::new(Vec::new(), -12, Compression::None).unwrap();
     let stream = writer.add_stream("s", "k").unwrap();
@@ -354,7 +384,7 @@ fn partial_io_failure_is_terminal() {
         phase: Phase::End,
         value: Value::Bool(false),
     };
-    for _ in 0..14_000 {
+    for _ in 0..54_000 {
         writer.attribute(&tx, attr.clone()).unwrap();
     }
 
