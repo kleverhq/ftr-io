@@ -19,6 +19,7 @@ use dictionary::Dictionary;
 const PORTION: usize = 256 * 1024;
 const METADATA_PORTION: usize = 64 * 1024;
 const ARRAY_OVERHEAD: usize = 2;
+const MAX_REUSED_OPEN_ATTR_BYTES: usize = 128;
 // Session IDs stay valid in handles after a writer is dropped.
 static NEXT_ORIGIN: AtomicUsize = AtomicUsize::new(0);
 
@@ -149,7 +150,7 @@ impl<W: Write> Writer<W> {
             generator,
             start,
             count: 0,
-            attributes: std::mem::take(&mut self.attribute_buffer),
+            attributes: Vec::new(),
         });
         let slot = if let Some(slot) = self.free_slot {
             let OpenSlot::Free(next) = std::mem::replace(&mut self.slots[slot], open) else {
@@ -174,6 +175,12 @@ impl<W: Write> Writer<W> {
             let slot = tx.slot.ok_or_else(closed_transaction)?;
             let open = writer.slots[slot].active(tx.key.id)?;
             check_attributes(open.count + 1)?;
+            // A large bulk buffer stays available to later bulk writes.
+            if open.attributes.capacity() == 0
+                && writer.attribute_buffer.capacity() <= MAX_REUSED_OPEN_ATTR_BYTES
+            {
+                std::mem::swap(&mut open.attributes, &mut writer.attribute_buffer);
+            }
             encode_attribute(&mut writer.dictionary, &mut open.attributes, &attr)?;
             open.count += 1;
             Ok(())
@@ -597,6 +604,45 @@ fn limit(message: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_and_small_open_transactions_do_not_take_bulk_buffers() -> Result<()> {
+        let mut writer = Writer::new(Vec::new(), -9, Compression::None)?;
+        let stream = writer.add_stream("stream", "test")?;
+        let generator = writer.add_generator(stream, "tx")?;
+        writer.attribute_buffer.reserve(1 << 20);
+        let reserved = writer.attribute_buffer.capacity();
+        let empty = writer.begin(generator, 0)?;
+        let small = writer.begin(generator, 1)?;
+        assert_eq!(writer.attribute_buffer.capacity(), reserved);
+        writer.attribute(
+            &small,
+            Attribute {
+                name: "flag".into(),
+                phase: Phase::Begin,
+                value: Value::Bool(true),
+            },
+        )?;
+        assert_eq!(writer.attribute_buffer.capacity(), reserved);
+        assert!(
+            writer.slots[empty.slot.unwrap()]
+                .active(empty.key.id)?
+                .attributes
+                .capacity()
+                == 0
+        );
+        assert!(
+            writer.slots[small.slot.unwrap()]
+                .active(small.key.id)?
+                .attributes
+                .capacity()
+                <= MAX_REUSED_OPEN_ATTR_BYTES
+        );
+        writer.end(&empty, 2)?;
+        writer.end(&small, 2)?;
+        writer.finish()?;
+        Ok(())
+    }
 
     #[test]
     fn open_transactions_reserve_room_at_the_index_limit() -> Result<()> {
