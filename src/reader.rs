@@ -35,6 +35,7 @@ pub struct Reader<R> {
     catalog: Catalog,
     transactions: Vec<TxBlock>,
     relations: Vec<Payload>,
+    reuse: BlockReuse,
 }
 
 #[derive(Default)]
@@ -64,7 +65,85 @@ struct TxBlock {
 
 struct TxScan<'a> {
     block: &'a mut TxBlock,
+    rows: ChunkRows,
     bounds: Option<(Tick, Tick)>,
+    slot: Option<usize>,
+    candidate: Option<BlockCandidate>,
+}
+
+const REUSE_SLOTS: usize = 4;
+const REUSE_RAW_BYTES: usize = 128 * 1024;
+const REUSE_SLOT_BYTES: usize = 512 * 1024;
+
+#[derive(Default)]
+struct BlockReuse {
+    slots: [Option<RememberedBlock>; REUSE_SLOTS],
+    next: usize,
+}
+
+struct RememberedBlock {
+    chunk: u64,
+    rows: Option<Vec<Transaction>>,
+}
+
+impl BlockReuse {
+    fn find(&self, chunk: u64) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|block| block.chunk == chunk))
+    }
+
+    fn remember(&mut self, chunk: u64) {
+        self.slots[self.next] = Some(RememberedBlock { chunk, rows: None });
+        self.next = (self.next + 1) % REUSE_SLOTS;
+    }
+}
+
+#[derive(Default)]
+struct BlockCandidate {
+    rows: Vec<Transaction>,
+    attribute_bytes: usize,
+}
+
+impl BlockCandidate {
+    fn reserve_row(&mut self, row: &Transaction) -> bool {
+        let capacity = self.rows.capacity();
+        let next_capacity = if capacity == self.rows.len() {
+            capacity.max(2) * 2
+        } else {
+            capacity
+        };
+        // The strings already belong to the catalog. Count the full capacities
+        // of both vectors, including unused space.
+        let attributes = self.attribute_bytes.saturating_add(
+            row.attributes
+                .capacity()
+                .saturating_mul(size_of::<Attribute>()),
+        );
+        if attributes.saturating_add(next_capacity * size_of::<Transaction>()) > REUSE_SLOT_BYTES {
+            return false;
+        }
+        self.rows.reserve_exact(next_capacity - self.rows.len());
+        self.attribute_bytes = attributes;
+        true
+    }
+}
+
+#[cold]
+fn retain_row(
+    candidate: &mut Option<BlockCandidate>,
+    row: Transaction,
+    matched: bool,
+) -> Option<Transaction> {
+    let staging = candidate.as_mut().unwrap();
+    if staging.reserve_row(&row) {
+        let result = matched.then(|| row.clone());
+        staging.rows.push(row);
+        result
+    } else {
+        *candidate = None;
+        matched.then_some(row)
+    }
 }
 
 #[derive(Default)]
@@ -167,6 +246,7 @@ impl<R: Read + Seek> Reader<R> {
             catalog,
             transactions,
             relations,
+            reuse: BlockReuse::default(),
         })
     }
 
@@ -212,58 +292,119 @@ impl<R: Read + Seek> Reader<R> {
         }
 
         let catalog = &self.catalog;
-        let blocks = self
-            .transactions
-            .iter_mut()
-            .filter({
-                let filter = filter.clone();
-                move |block| {
-                    filter.stream.is_none_or(|stream| stream == block.stream)
-                        && overlaps(&filter, block.start, block.end)
+        let source = &mut self.source;
+        let reuse = &mut self.reuse;
+        let mut blocks = self.transactions.iter_mut().filter({
+            let filter = filter.clone();
+            move |block| {
+                filter.stream.is_none_or(|stream| stream == block.stream)
+                    && overlaps(&filter, block.start, block.end)
+            }
+        });
+        let mut buffers = Buffers::default();
+        let mut scan: Option<TxScan<'_>> = None;
+        let mut replay: Option<(usize, usize)> = None;
+        Ok(until_error(move || {
+            loop {
+                if let Some((slot, index)) = &mut replay {
+                    let rows = reuse.slots[*slot].as_ref().unwrap().rows.as_ref().unwrap();
+                    while let Some(row) = rows.get(*index) {
+                        *index += 1;
+                        if overlaps(&filter, row.start, row.end) {
+                            return Ok(Some(row.clone()));
+                        }
+                    }
+                    replay = None;
                 }
-            })
-            .map(|block| {
-                let scan = TxScan {
-                    block,
-                    bounds: None,
+
+                if let Some(active) = &mut scan {
+                    if let Some(row) = active.rows.next(&buffers, |input| {
+                        read_transaction(input, active.block, catalog)
+                    })? {
+                        active.bounds = Some(match active.bounds {
+                            Some((start, end)) => (start.min(row.start), end.max(row.end)),
+                            None => (row.start, row.end),
+                        });
+                        let matched = overlaps(&filter, row.start, row.end);
+                        if active.candidate.is_some() {
+                            if let Some(row) = retain_row(&mut active.candidate, row, matched) {
+                                return Ok(Some(row));
+                            }
+                        } else if matched {
+                            return Ok(Some(row));
+                        }
+                        continue;
+                    }
+                    if let Some((start, end)) = active.bounds {
+                        active.block.start = start;
+                        active.block.end = end;
+                    }
+                    let payload = active.block.payload;
+                    if let Some(slot) = active.slot {
+                        // This slot only contains a marker while its rows are staged.
+                        reuse.slots[slot].as_mut().unwrap().rows =
+                            active.candidate.take().map(|candidate| candidate.rows);
+                    } else if reusable(&filter, payload)
+                        && active
+                            .bounds
+                            .is_some_and(|(start, end)| overlaps(&filter, start, end))
+                    {
+                        reuse.remember(payload.chunk);
+                    }
+                    scan = None;
+                }
+
+                let Some(block) = blocks.next() else {
+                    return Ok(None);
                 };
-                (scan.block.payload, scan)
-            });
-        Ok(rows(
-            &mut self.source,
-            blocks,
-            move |input, scan| {
-                let row = read_transaction(input, scan.block, catalog)?;
-                scan.bounds = Some(match scan.bounds {
-                    Some((start, end)) => (start.min(row.start), end.max(row.end)),
-                    None => (row.start, row.end),
-                });
-                Ok(overlaps(&filter, row.start, row.end).then_some(row))
-            },
-            |scan| {
-                if let Some((start, end)) = scan.bounds {
-                    scan.block.start = start;
-                    scan.block.end = end;
+                let payload = block.payload;
+                let slot = if reusable(&filter, payload) {
+                    reuse.find(payload.chunk)
+                } else {
+                    None
+                };
+                if let Some(slot) = slot
+                    && reuse.slots[slot].as_ref().unwrap().rows.is_some()
+                {
+                    replay = Some((slot, 0));
+                    continue;
                 }
-            },
-        ))
+                scan = Some(TxScan {
+                    block,
+                    rows: ChunkRows::open(source, payload, &mut buffers)?,
+                    bounds: None,
+                    slot,
+                    candidate: slot.map(|_| BlockCandidate::default()),
+                });
+            }
+        }))
     }
 
     /// Iterate over edges in file order. Endpoints are not resolved to
     /// transaction records. The iterator stops after its first error.
     pub fn relations(&mut self) -> impl Iterator<Item = Result<Relation>> + '_ {
         let catalog = &self.catalog;
-        let chunks = self
-            .relations
-            .iter()
-            .copied()
-            .map(|payload| (payload, payload.chunk));
-        rows(
-            &mut self.source,
-            chunks,
-            |input, chunk| read_relation(input, *chunk, catalog).map(Some),
-            |_| {},
-        )
+        let source = &mut self.source;
+        let mut chunks = self.relations.iter().copied();
+        let mut buffers = Buffers::default();
+        let mut active: Option<ChunkRows> = None;
+        until_error(move || {
+            loop {
+                if let Some(rows) = &mut active {
+                    let chunk = rows.payload.chunk;
+                    if let Some(relation) =
+                        rows.next(&buffers, |input| read_relation(input, chunk, catalog))?
+                    {
+                        return Ok(Some(relation));
+                    }
+                }
+                let Some(payload) = chunks.next() else {
+                    active = None;
+                    return Ok(None);
+                };
+                active = Some(ChunkRows::open(source, payload, &mut buffers)?);
+            }
+        })
     }
 }
 
@@ -272,6 +413,10 @@ fn overlaps(filter: &TxFilter, start: Tick, end: Tick) -> bool {
         .overlap
         .as_ref()
         .is_none_or(|range| start <= *range.end() && *range.start() <= end)
+}
+
+fn reusable(filter: &TxFilter, payload: Payload) -> bool {
+    filter.overlap.is_some() && payload.raw_len.unwrap_or(payload.len) <= REUSE_RAW_BYTES
 }
 
 fn limit(name: &str, max: usize) -> Error {
@@ -597,58 +742,60 @@ fn read_relation(input: &mut Decoder<&[u8]>, chunk: u64, catalog: &Catalog) -> R
     Ok(Relation { name, source, sink })
 }
 
-/// Both iterators use one reusable set of payload buffers. A row is decoded
-/// only when requested, even when its chunk contains more rows.
-fn rows<'a, R: Read + Seek, M: 'a, T>(
-    source: &'a mut BufReader<R>,
-    mut chunks: impl Iterator<Item = (Payload, M)> + 'a,
-    mut read_row: impl FnMut(&mut Decoder<&[u8]>, &mut M) -> Result<Option<T>> + 'a,
-    mut finish: impl FnMut(&mut M) + 'a,
-) -> impl Iterator<Item = Result<T>> + 'a {
-    let mut buffers = Buffers::default();
-    let mut active: Option<(Payload, M, Items, usize)> = None;
-    let mut failed = false;
+/// A lazy scan of a payload with buffers shared between chunks.
+struct ChunkRows {
+    payload: Payload,
+    items: Items,
+    consumed: usize,
+}
 
-    std::iter::from_fn(move || {
-        if failed {
-            return None;
+impl ChunkRows {
+    fn open<R: Read + Seek>(
+        source: &mut BufReader<R>,
+        payload: Payload,
+        buffers: &mut Buffers,
+    ) -> Result<Self> {
+        source.seek(SeekFrom::Start(payload.start))?;
+        let mut input = Decoder::new(
+            source,
+            payload.start,
+            payload.raw_len.map(|_| payload.chunk),
+        );
+        let bytes = payload.read(&mut input, buffers)?;
+        let mut data = payload.decoder(bytes, 0);
+        let items = data.items(4)?;
+        Ok(Self {
+            payload,
+            items,
+            consumed: (data.position() - payload.start) as usize,
+        })
+    }
+
+    #[inline]
+    fn next<T>(
+        &mut self,
+        buffers: &Buffers,
+        read_row: impl FnOnce(&mut Decoder<&[u8]>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        let mut input = self.payload.decoder(&buffers.raw, self.consumed);
+        if self.items.next(&mut input)? {
+            let row = read_row(&mut input)?;
+            self.consumed = (input.position() - self.payload.start) as usize;
+            Ok(Some(row))
+        } else {
+            input.end()?;
+            Ok(None)
         }
-        let result = (|| loop {
-            if let Some((payload, meta, items, consumed)) = &mut active {
-                let mut input = payload.decoder(&buffers.raw, *consumed);
-                if items.next(&mut input)? {
-                    let row = read_row(&mut input, meta)?;
-                    *consumed = (input.position() - payload.start) as usize;
-                    if row.is_some() {
-                        return Ok(row);
-                    }
-                    continue;
-                }
-                input.end()?;
-                finish(meta);
-            }
+    }
+}
 
-            let Some((payload, meta)) = chunks.next() else {
-                active = None;
-                return Ok(None);
-            };
-            source.seek(SeekFrom::Start(payload.start))?;
-            let mut input = Decoder::new(
-                &mut *source,
-                payload.start,
-                payload.raw_len.map(|_| payload.chunk),
-            );
-            let bytes = payload.read(&mut input, &mut buffers)?;
-            let mut data = payload.decoder(bytes, 0);
-            let items = data.items(4)?;
-            active = Some((
-                payload,
-                meta,
-                items,
-                (data.position() - payload.start) as usize,
-            ));
-        })();
-        failed = result.is_err();
-        result.transpose()
+fn until_error<T>(next: impl FnMut() -> Result<Option<T>>) -> impl Iterator<Item = Result<T>> {
+    let mut next = Some(next);
+    std::iter::from_fn(move || {
+        let result = next.as_mut()?().transpose();
+        if !matches!(result, Some(Ok(_))) {
+            next = None;
+        }
+        result
     })
 }

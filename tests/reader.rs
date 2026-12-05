@@ -15,6 +15,10 @@ fn bytes_item(out: &mut Vec<u8>, bytes: &[u8]) {
     match bytes.len() {
         0..=23 => out.push(0x40 | bytes.len() as u8),
         24..=255 => out.extend([0x58, bytes.len() as u8]),
+        256..=65535 => {
+            out.push(0x59);
+            out.extend((bytes.len() as u16).to_be_bytes());
+        }
         _ => panic!("test payload too large"),
     }
     out.extend(bytes);
@@ -141,6 +145,110 @@ fn partial_scan_cannot_hide_errors_outside_the_window() {
             assert!(matches!(rows.next(), Some(Err(Error::Format { .. }))));
             assert!(rows.next().is_none());
         }
+    }
+}
+
+#[test]
+fn repeated_windows_reuse_complete_blocks_in_file_order() {
+    let first = [
+        0x82, 0x82, 0xc6, 0x84, 1, 7, 8, 10, 0xc7, 0x83, 4, 0, 0xf4, 0x81, 0xc6, 0x84, 2, 7, 10, 14,
+    ];
+    let second = [0x81, 0x81, 0xc6, 0x84, 3, 8, 8, 14];
+    let third = [0x81, 0x81, 0xc6, 0x84, 4, 7, 8, 14];
+    let mut out = prefix();
+    out.push(0xca);
+    bytes_item(&mut out, &[0x82, 0xd0, 0x83, 6, 4, 4, 0xd1, 0x83, 8, 4, 6]);
+    tx_block(&mut out, &first);
+    out.extend([0xcd, 0x85, 6, 2, 20, second.len() as u8]);
+    bytes_item(&mut out, &lz4_flex::block::compress(&second));
+    tx_block(&mut out, &third);
+
+    let reads = Cell::new(0);
+    let mut reader = Reader::new(CountReads {
+        source: Cursor::new(complete(out)),
+        reads: &reads,
+    })
+    .unwrap();
+    let window = |tick| TxFilter {
+        stream: None,
+        overlap: Some(tick..=tick),
+    };
+    let mut first_pass = reader
+        .transactions(window(8))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        first_pass
+            .iter()
+            .map(|row| row.key.id.0)
+            .collect::<Vec<_>>(),
+        [1, 3, 4]
+    );
+    // Drop halfway through the second visit to the first block.
+    let row = reader
+        .transactions(window(8))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(row, first_pass[0]);
+    let before = reads.get();
+    let mut second_pass = reader
+        .transactions(window(8))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(reads.get() > before);
+    assert_eq!(first_pass, second_pass);
+    second_pass[0].attributes.clear();
+    let before = reads.get();
+    let mut replay = reader
+        .transactions(window(10))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        replay.iter().map(|row| row.key.id.0).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    assert_eq!(replay.remove(1).key.id, TxId(2));
+    assert_eq!(replay, first_pass);
+    first_pass.remove(1);
+    let stream_rows = reader
+        .transactions(point(8))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(stream_rows, first_pass);
+    assert_eq!(reads.get(), before);
+}
+
+#[test]
+fn a_small_payload_can_exceed_the_materialized_block_budget() {
+    let row = [0x81, 0xc6, 0x84, 1, 7, 8, 10];
+    let mut payload = vec![0x9f];
+    for _ in 0..9000 {
+        payload.extend(row);
+    }
+    payload.push(0xff);
+    let mut out = prefix();
+    tx_block(&mut out, &payload);
+    let reads = Cell::new(0);
+    let mut reader = Reader::new(CountReads {
+        source: Cursor::new(complete(out)),
+        reads: &reads,
+    })
+    .unwrap();
+    for _ in 0..3 {
+        let before = reads.get();
+        let count = reader
+            .transactions(point(8))
+            .unwrap()
+            .map(Result::unwrap)
+            .count();
+        assert_eq!(count, 9000);
+        assert!(reads.get() > before);
     }
 }
 
