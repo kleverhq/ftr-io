@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Read and write FTR transaction traces"
 publish = false
+
+[dependencies]
+half = "2.7.1"
+lz4_flex = { version = "0.13.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }

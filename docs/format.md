@@ -1,0 +1,9 @@
+# FTR profile
+
+FTR stores tagged CBOR chunks in an indefinite array under tag 55799. Info comes first. Dictionary and directory chunks declare identifiers before dependent chunks. Transactions are grouped by stream. Each block gives an inclusive time range that contains its transactions.
+
+Reader queries use the block header to select chunks. An unfiltered transaction iterator and the relation iterator together visit all deferred payloads. The reader validates the contents of visited blocks. It uses the declared stream and time range to skip blocks, so a filter relies on valid headers. It preserves file order.
+
+The supported chunk pairs are dictionary 8/9, directory 10/11, transactions 12/13 and relations 14/15. Odd tags use raw LZ4 with a declared uncompressed length. The reader accepts the direct or byte-wrapped Info array, sparse dictionary IDs, and legacy relation triples. It preserves unsigned 64-bit values, both CBOR boolean forms used by producers, and half, single and double precision floats.
+
+The reader accepts up to 64 MiB per raw chunk. The encoded LZ4 limit is the compression bound for that size. The dictionary can contain up to 64 MiB of UTF-8 data and 1,048,576 entries. The combined stream and generator limit is 1,048,576 entries. The index accepts 2,097,152 transaction and relation chunks in total. A transaction can have up to 262,144 attributes. These limits amortize allocation and bound individual materializations. An application can bound total output by consuming iterators without accumulating results.
