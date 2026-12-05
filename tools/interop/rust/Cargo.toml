@@ -1,0 +1,8 @@
+[package]
+name = "ftr-interop-oracle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ftr_parser = "=0.3.0"

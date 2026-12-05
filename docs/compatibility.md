@@ -1,0 +1,35 @@
+# FTR compatibility
+
+## Reproduce
+
+Run from the repository root with Bash, a C/C++17 toolchain, JDK 21, Rust with Cargo, `uv`, curl, tar, and GNU coreutils. Set `JAVA_HOME` if the JDK is outside `PATH`. The first run downloads pinned upstream sources and dependencies.
+
+```sh
+tools/interop/run.sh all /absolute/path/outside/the/repository
+```
+
+`prepare` builds the upstream tools and generates their fixtures. `check-upstream` runs the external probe cases. `check` runs the ftr-io integration tests and checks their output with the upstream readers. Use the same work directory for all stages. Set `FTR_INTEROP_UPSTREAM` to share a source cache. The harness writes fixtures under `fixtures/` and commands, stdout, stderr, status codes, and summaries under `raw/` in the work directory. Producer creation times vary between runs.
+
+The plain and raw LZ4 cases check the actual chunk tags for dictionary, directory, transactions, and relations. The Rust integration tests compare `File` with `Cursor` and assert the catalog, event IDs and ticks, attribute phases and values, and directed edges. The independent CBOR/LZ4 projection compares the upstream output fields. The harness builds the Java database and FTR plugin code directly from source and calls the loader and its transaction and attribute decoding paths.
+
+## Matrix
+
+| Producer and profile | ftr-io reader | Rust `ftr_parser` path | Java `FtrDbLoader` | Python `dump_ftr.py` |
+| --- | --- | --- | --- | --- |
+| MINRES C++, plain and LZ4, float64 and wide unsigned | Pass | Rejects float64 | Rejects float64 | Catalog, events, and attributes match |
+| JKU Python, plain, integer Bool and UTF-8 | Pass | Rejects integer Bool | Rejects integer Bool | Catalog, events, and attributes match |
+| JKU-derived legacy edges, plain, native CBOR Bool | Pass, both endpoints unlocated | Accepts, edge streams `0 → 0` | Accepts, edge streams `-1 → -1` | Reports the relation chunk |
+| ftr-io, plain and LZ4, float32 and all 12 attribute types | Pass | Pass with the timescale caveat below | Pass with the unsigned caveat below | Catalog, events, and attributes match, with dictionary IDs for bit and logic vectors |
+| ftr-io, plain and LZ4, float64 `0.1` | Pass | Rejects float64 | Rejects float64 | Catalog, events, and attributes match, with dictionary IDs for bit and logic vectors |
+| `ftr_parser` packaged `examples/test.ftr` | Rejects an inverted block header at open (byte 11389) | — | — | — |
+
+The ftr-io writer test uses a timescale exponent of −9, a transaction at ticks 5–20, and a distinct `Time(37)` attribute. Version 0.3.0 of `ftr_parser` returns the original ticks and reports `Timescale::None` for exponent −9. Its bytes API decodes the plain file and fails on the tested LZ4 file with `Incorrect major type!`. Java converts the transaction times to femtoseconds and prints `Time(37)` as the original numeric value. Java prints unsigned `9223372036854775809` as `-9223372036854775807`. ftr-io, Rust `ftr_parser` and the Python dump preserve the positive unsigned value. The float32 profile preserves UTF-8 and leading zeroes in bit and logic vectors in ftr-io, Rust and Java.
+
+The legacy derivative retains the transaction IDs. Rust's bytes API returns stream IDs `1 → 1` for the same legacy file. The two transactions are actually on streams `1 → 2`. The Python dump prints stream and generator definitions, transactions, attribute phases, names, types, and values. It logs the presence of the info and relation chunks without printing their contents.
+
+## Upstream versions
+
+- [MINRES LWTR4SC `24e7f951`](https://github.com/Minres/LWTR4SC/tree/24e7f951f3c7e372787f91ffb648e51dfb641356) supplies both `ftr_writer.h` and `dump_ftr.py`.
+- [JKU Function Lifetime Diagram `3d98b830`](https://github.com/ics-jku/function_lifetime_diagram/tree/3d98b830cf76e4471bf0b5c984e458a19ae19d4a) supplies `fld/ftr_writer.py`.
+- [`ftr_parser` 0.3.0](https://docs.rs/crate/ftr_parser/0.3.0) is called with `parse_ftr` and `load_stream_into_memory`. Its Cargo dependencies are locked.
+- [MINRES SCViewer `96b248f4`](https://github.com/Minres/SCViewer/tree/96b248f4a1c4903a213381385f8c6f07f58a8f2c) supplies `FtrDbLoader`.
