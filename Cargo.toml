@@ -1,0 +1,6 @@
+[package]
+name = "ftr-io"
+version = "0.1.0"
+edition = "2024"
+description = "Read and write FTR transaction traces"
+publish = false

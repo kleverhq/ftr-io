@@ -1,0 +1,9 @@
+{
+  "name": "ftr-io",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": ".."
+  },
+  "remoteUser": "vscode",
+  "updateRemoteUserUID": true
+}

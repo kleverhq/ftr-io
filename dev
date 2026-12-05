@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# == 0 )); then
+    echo "usage: ./dev <command> [args...]" >&2
+    exit 2
+fi
+
+root=$(git rev-parse --show-toplevel)
+config="$root/.devcontainer/devcontainer.json"
+args=(--workspace-folder "$root" --config "$config")
+fingerprint=$(sha256sum "$config" "$root/.devcontainer/Dockerfile" | sha256sum | cut -d' ' -f1)
+args+=(--id-label "ftr-io.config=$fingerprint")
+devcontainer up "${args[@]}" >/dev/null
+exec devcontainer exec "${args[@]}" "$@"
