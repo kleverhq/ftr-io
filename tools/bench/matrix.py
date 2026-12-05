@@ -77,8 +77,9 @@ def command(log, argv):
     return result
 
 
-def hash_file(path):
+def hash_file(path, offset=0):
     with path.open("rb") as file:
+        file.seek(offset)
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
@@ -108,15 +109,18 @@ def verify_envelope(path, codec):
         if file.read(5) != bytes.fromhex("d9d9f79fc6"):
             raise ValueError(f"{path}: unexpected FTR envelope")
         length = argument(2)
+        body_offset = file.tell() + length
         if length < 3 or file.read(3) != b"\x82\x28\xc1":
             raise ValueError(f"{path}: expected timescale -9")
-        skip_payload(length - 3)
+        argument(0)  # Integral creation epoch in the benchmark writers.
+        if file.tell() != body_offset:
+            raise ValueError(f"{path}: unexpected Info length")
         expected_lz4 = int(codec == "lz4")
         while True:
             offset = file.tell()
             token = file.read(1)
             if token == b"\xff" and file.tell() == size:
-                return
+                return body_offset
             if not token or not 0xc8 <= token[0] <= 0xcf:
                 raise ValueError(f"{path}: unexpected FTR chunk tag at {offset}")
             tag = token[0] - 0xc0
@@ -272,6 +276,7 @@ def measure(args):
         for scenario in scenarios:
             codec, mb = data["codec"], data["target_mb"]
             print(f"{codec}/{mb} MB/{scenario}", flush=True)
+            writer_fingerprints = {}
             for repeat in range(args.repeats + 1):
                 order = ["reference", "product"] if repeat % 2 == 0 else ["product", "reference"]
                 source_file = data["fixture" if scenario in READ else "input"]
@@ -289,6 +294,9 @@ def measure(args):
                         row["bytes"] = data["reader_bytes"] if scenario in READ else trace.stat().st_size
                         append(output / "raw.jsonl", row)
                         pair.append(row)
+                    verification = {
+                        "codec": codec, "target_mb": mb, "scenario": scenario, "repeat": repeat,
+                    }
                     if scenario in READ:
                         wanted = expected[scenario]
                         for row in pair:
@@ -303,14 +311,21 @@ def measure(args):
                     else:
                         for side in order:
                             trace = Path(tmp) / f"{side}.ftr"
-                            verify_envelope(trace, codec)
-                            command(log, [
-                                binaries["reference"]["read"], "verify", trace, suite / data["input"],
-                                data["rows"], "edges" if scenario == "dpi-relations" else "none",
-                            ])
-                    append(output / "verified.jsonl", {
-                        "codec": codec, "target_mb": mb, "scenario": scenario, "repeat": repeat,
-                    })
+                            body_offset = verify_envelope(trace, codec)
+                            fingerprint = hash_file(trace, body_offset)
+                            if repeat == 0:
+                                command(log, [
+                                    binaries["reference"]["read"], "verify", trace, suite / data["input"],
+                                    data["rows"], "edges" if scenario == "dpi-relations" else "none",
+                                ])
+                                writer_fingerprints[side] = fingerprint
+                            elif fingerprint != writer_fingerprints[side]:
+                                raise ValueError(
+                                    f"writer body mismatch for {codec}/{mb} MB/{scenario}, "
+                                    f"{side} repeat {repeat}"
+                                )
+                        verification["writer_body_sha256"] = dict(writer_fingerprints)
+                    append(output / "verified.jsonl", verification)
 
 
 def load_lines(path):
