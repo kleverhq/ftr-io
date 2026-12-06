@@ -2,13 +2,13 @@
 
 ## Reproduce
 
-Run from the repository root with Bash, a C/C++17 toolchain, JDK 21, Rust with Cargo, `uv`, curl, tar, and GNU coreutils. Set `JAVA_HOME` if the JDK is outside `PATH`. The first run downloads pinned upstream sources and dependencies.
+Run the test suite from the repository root. The dev container includes all required tools. The first run downloads pinned upstream sources and dependencies.
 
 ```sh
-tools/interop/run.sh all /absolute/path/outside/the/repository
+./dev just test
 ```
 
-`prepare` builds the upstream tools and generates their fixtures. `check-upstream` runs the external probe cases. `check` runs the ftr-io integration tests and checks their output with the upstream readers. Use the same work directory for all stages. Set `FTR_INTEROP_UPSTREAM` to share a source cache. The harness writes fixtures under `fixtures/` and commands, stdout, stderr, status codes, and summaries under `raw/` in the work directory. Producer creation times vary between runs.
+The `test` recipe also runs in CI. The harness prepares the upstream tools and fixtures, runs the external probe cases and all Rust tests, and verifies writer output with the upstream readers. The work directory is `artifacts/interop`. It contains `fixtures/` and the command logs, outputs, and summaries in `raw/`. The upstream cache is `artifacts/upstream`. Producer creation times vary between runs.
 
 The plain and raw LZ4 cases check the actual chunk tags for dictionary, directory, transactions, and relations. The Rust integration tests compare `File` with `Cursor` and assert the catalog, event IDs and ticks, attribute phases and values, and directed edges. The comparator uses a CBOR/LZ4 projection for upstream fixtures. For ftr-io output, it compares the external readers with expected rows defined by the test scenario. It reads the dictionary to match the vector IDs printed by the Python dump. Python assertions must be enabled. The harness builds the Java database and FTR plugin code directly from source and calls the loader and its transaction and attribute decoding paths.
 

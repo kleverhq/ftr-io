@@ -7,6 +7,6 @@ Install Docker on the host. Run `./dev` from the worktree to build and use the d
 ./dev just ci
 ```
 
-The pull request workflow runs the same `just ci` recipe. It checks formatting, runs Clippy and tests, and builds the library documentation.
+The pull request workflow builds the same Dockerfile, caches its layers in GitHub Actions, and runs `just ci` in the resulting image. That recipe checks formatting, runs Clippy, runs all Rust tests and external compatibility checks, and builds the library documentation. Run `./dev just test` to run the test suite by itself. The image includes JDK 21 for the [compatibility checks](compatibility.md).
 
 After a container configuration change, use `./dev --recreate just ci`.

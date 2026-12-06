@@ -4,7 +4,6 @@ set -euo pipefail
 tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$tools/../.." && pwd)
 source "$tools/upstream.sh"
-export PATH="$HOME/.cargo/bin:$PATH"
 
 usage() {
     echo "Usage: $0 {prepare|check-upstream|check|all} WORK_DIR" >&2
@@ -15,7 +14,6 @@ usage() {
 mkdir -p "$2"
 work=$(cd "$2" && pwd)
 upstream=${FTR_INTEROP_UPSTREAM:-"$work/upstream"}
-java_bin=${JAVA_HOME:+$JAVA_HOME/bin/}
 export CARGO_TARGET_DIR="$work/cargo-target"
 mkdir -p "$work"/{fixtures,raw,classes} "$upstream"
 upstream=$(cd "$upstream" && pwd)
@@ -51,7 +49,7 @@ build_java() {
         find "$source/com.minres.scviewer.database/src" \
              "$source/com.minres.scviewer.database.ftr/src" -name '*.java' -print0
     )
-    "${java_bin}javac" -encoding UTF-8 -cp "$classpath" -d "$work/classes" \
+    javac -encoding UTF-8 -cp "$classpath" -d "$work/classes" \
         "${sources[@]}" "$tools/Oracle.java"
 }
 
@@ -59,14 +57,17 @@ prepare() (
     set -x
     prepare_minres "$upstream"
     fetch_source Minres/SCViewer "$SCVIEWER_REV" "$upstream/SCViewer-$SCVIEWER_REV"
-    fetch_source ics-jku/function_lifetime_diagram "$JKU_REV" "$upstream/function_lifetime_diagram-$JKU_REV"
+    local jku_writer="$work/jku-ftr-writer.py"
+    curl -fsSL --retry 3 "https://raw.githubusercontent.com/ics-jku/function_lifetime_diagram/$JKU_REV/fld/ftr_writer.py" \
+        -o "$jku_writer"
+    printf '%s  %s\n' c30c57fc04cf40f65f223c37930d4d328c31949c602852a98b02cea7a8925bf7 "$jku_writer" |
+        sha256sum -c
     "${CC:-cc}" -O2 -c "$upstream/lz4-$LZ4_REV/lib/lz4.c" -o "$work/lz4.o"
     "${CXX:-c++}" -std=c++17 -O2 -I"$upstream/LWTR4SC-$LWTR_REV/src/ftr" \
         -I"$upstream/lz4-$LZ4_REV/lib" -I"$upstream/string-view-lite-$STRING_VIEW_REV/include" \
         "$tools/fixture.cpp" "$work/lz4.o" -o "$work/minres-fixture"
     (cd "$work/fixtures" && "$work/minres-fixture")
-    uv_run "$tools/fixtures.py" \
-        "$upstream/function_lifetime_diagram-$JKU_REV/fld/ftr_writer.py" "$work/fixtures"
+    uv_run "$tools/fixtures.py" "$jku_writer" "$work/fixtures"
     cargo build --locked --manifest-path "$tools/rust/Cargo.toml"
     local crate="$work/ftr_parser-0.3.0.crate"
     curl -fsSL --retry 3 https://static.crates.io/crates/ftr_parser/ftr_parser-0.3.0.crate -o "$crate"
@@ -76,7 +77,7 @@ prepare() (
     local classpath="$work/classes"
     build_java
     printf '%s\n' "$classpath" >"$work/classpath"
-    "${java_bin}java" -version
+    java -version
     rustc --version
     uv --version
     "${CXX:-c++}" --version
@@ -88,7 +89,7 @@ oracles() {
     local -a command
     case "$tool" in
         rust) command=("$CARGO_TARGET_DIR/debug/ftr-interop-oracle") ;;
-        java) command=("${java_bin}java" -cp "$(<"$work/classpath")" com.minres.scviewer.database.ftr.Oracle) ;;
+        java) command=(java -cp "$(<"$work/classpath")" com.minres.scviewer.database.ftr.Oracle) ;;
         dump) command=(uv run --with 'cbor2==5.6.5' --with 'lz4==4.4.4' --python 3.13 \
             "$upstream/LWTR4SC-$LWTR_REV/contrib/dump_ftr.py" -v) ;;
     esac
@@ -117,7 +118,7 @@ check_upstream() {
 check() {
     set -x
     FTR_INTEROP_FIXTURES="$work/fixtures" cargo test --locked --manifest-path "$root/Cargo.toml" \
-        --test interop -- --ignored --nocapture 2>&1 | tee "$work/raw/ftr-io-tests.log"
+        2>&1 | tee "$work/raw/ftr-io-tests.log"
     set +x
     local fixture tool
     for fixture in ftr-io-plain ftr-io-lz4 ftr-io-f64-plain ftr-io-f64-lz4; do

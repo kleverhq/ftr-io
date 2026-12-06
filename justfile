@@ -13,7 +13,7 @@ lint:
     cargo clippy --locked --all-targets -- -D warnings
 
 test:
-    cargo test --locked
+    FTR_INTEROP_UPSTREAM=artifacts/upstream tools/interop/run.sh all artifacts/interop
 
 docs:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --lib

@@ -39,7 +39,7 @@ fn read_all<R: Read + Seek>(mut reader: Reader<R>) -> ftr_io::Result<Trace> {
 fn fixtures() -> PathBuf {
     std::env::var_os("FTR_INTEROP_FIXTURES")
         .map(PathBuf::from)
-        .expect("run tools/interop/run.sh to prepare the fixtures")
+        .expect("run ./dev just test to prepare the fixtures")
 }
 
 fn file_and_cursor(name: &str) -> ftr_io::Result<Trace> {
@@ -130,7 +130,6 @@ fn check_ids(trace: &Trace, rows: [(u64, u64, u64); 2]) {
 }
 
 #[test]
-#[ignore = "requires upstream fixtures from tools/interop/run.sh"]
 fn reads_minres_lwtr4sc() -> ftr_io::Result<()> {
     for name in ["minres-plain", "minres-lz4"] {
         let trace = file_and_cursor(name)?;
@@ -155,7 +154,6 @@ fn reads_minres_lwtr4sc() -> ftr_io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires upstream fixtures from tools/interop/run.sh"]
 fn reads_jku_and_legacy_relation() -> ftr_io::Result<()> {
     for (name, legacy) in [("jku-plain", false), ("legacy-plain", true)] {
         let trace = file_and_cursor(name)?;
@@ -179,7 +177,6 @@ fn reads_jku_and_legacy_relation() -> ftr_io::Result<()> {
 }
 
 #[test]
-#[ignore = "requires upstream fixtures from tools/interop/run.sh"]
 fn rejects_inverted_packaged_block_header() {
     let path = fixtures().join("ftr-parser-test.ftr");
     let file = Reader::open(&path);
@@ -211,7 +208,6 @@ fn main_attributes(float: f64) -> Vec<Attribute> {
 }
 
 #[test]
-#[ignore = "writes oracle inputs to the external interop directory"]
 fn writes_native_oracle_inputs() -> ftr_io::Result<()> {
     let catalog = [("système.发送", "CPU", "read"), ("soc.rx", "DMA", "move")];
     for (codec, compression) in [("plain", Compression::None), ("lz4", Compression::Lz4)] {
