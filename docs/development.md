@@ -1,6 +1,6 @@
 # Development
 
-Install Docker on the host. Run `./dev` from the worktree to build and use the development image. The IDE dev container uses the same Dockerfile.
+Install Docker on the host. Run `./dev` from the worktree to build and use the development image. The IDE dev container uses the same Dockerfile. Use `./dev` for linked worktrees so the container can access their Git metadata.
 
 ```sh
 ./dev just

@@ -22,6 +22,19 @@ uv_run() {
     uv run --script "$@"
 }
 
+fetch_checked_file() (
+    local url=$1 checksum=$2 destination=$3 download
+    if [[ -f $destination ]]; then
+        printf '%s  %s\n' "$checksum" "$destination" | sha256sum -c
+        return
+    fi
+    download=$(mktemp "$destination.XXXXXXXX")
+    trap 'rm -f -- "$download"' EXIT
+    curl -fsSL --retry 3 "$url" -o "$download"
+    printf '%s  %s\n' "$checksum" "$download" | sha256sum -c
+    mv -f -- "$download" "$destination"
+)
+
 build_java() {
     local jars="$upstream/jars" artifact jar source
     mkdir -p "$jars"
@@ -57,11 +70,9 @@ prepare() (
     set -x
     prepare_minres "$upstream"
     fetch_source Minres/SCViewer "$SCVIEWER_REV" "$upstream/SCViewer-$SCVIEWER_REV"
-    local jku_writer="$work/jku-ftr-writer.py"
-    curl -fsSL --retry 3 "https://raw.githubusercontent.com/ics-jku/function_lifetime_diagram/$JKU_REV/fld/ftr_writer.py" \
-        -o "$jku_writer"
-    printf '%s  %s\n' c30c57fc04cf40f65f223c37930d4d328c31949c602852a98b02cea7a8925bf7 "$jku_writer" |
-        sha256sum -c
+    local jku_writer="$upstream/jku-ftr-writer-$JKU_REV.py"
+    fetch_checked_file "https://raw.githubusercontent.com/ics-jku/function_lifetime_diagram/$JKU_REV/fld/ftr_writer.py" \
+        c30c57fc04cf40f65f223c37930d4d328c31949c602852a98b02cea7a8925bf7 "$jku_writer"
     "${CC:-cc}" -O2 -c "$upstream/lz4-$LZ4_REV/lib/lz4.c" -o "$work/lz4.o"
     "${CXX:-c++}" -std=c++17 -O2 -I"$upstream/LWTR4SC-$LWTR_REV/src/ftr" \
         -I"$upstream/lz4-$LZ4_REV/lib" -I"$upstream/string-view-lite-$STRING_VIEW_REV/include" \
@@ -69,10 +80,9 @@ prepare() (
     (cd "$work/fixtures" && "$work/minres-fixture")
     uv_run "$tools/fixtures.py" "$jku_writer" "$work/fixtures"
     cargo build --locked --manifest-path "$tools/rust/Cargo.toml"
-    local crate="$work/ftr_parser-0.3.0.crate"
-    curl -fsSL --retry 3 https://static.crates.io/crates/ftr_parser/ftr_parser-0.3.0.crate -o "$crate"
-    printf '%s  %s\n' e8573935d38ad4ead01c7e548996fc4e5ac29f0df19d4c07234b959c50742a81 "$crate" |
-        sha256sum -c
+    local crate="$upstream/ftr_parser-0.3.0.crate"
+    fetch_checked_file https://static.crates.io/crates/ftr_parser/ftr_parser-0.3.0.crate \
+        e8573935d38ad4ead01c7e548996fc4e5ac29f0df19d4c07234b959c50742a81 "$crate"
     tar -xOz -f "$crate" ftr_parser-0.3.0/examples/test.ftr >"$work/fixtures/ftr-parser-test.ftr"
     local classpath="$work/classes"
     build_java
