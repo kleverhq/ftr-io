@@ -274,28 +274,24 @@ impl<W: Write> Writer<W> {
         self.check_handle(sink)?;
         self.stage(|writer| {
             let name = writer.dictionary.id(name)?;
-            let fields = [
+            let mut bytes = [0; 1 + 5 * wire::MAX_SCALAR_BYTES];
+            let mut len = wire::encode_head(&mut bytes, 4, 5);
+            for field in [
                 name,
                 source.key.id.0,
                 sink.key.id.0,
                 source.key.stream.0,
                 sink.key.stream.0,
-            ];
-            writer.prepare_record(
-                None,
-                1 + fields.into_iter().map(wire::head_len).sum::<usize>(),
-                writer.open_count,
-            )?;
+            ] {
+                len += wire::encode_head(&mut bytes[len..], 0, field);
+            }
+            writer.prepare_record(None, len, writer.open_count)?;
             if writer.relations.is_empty() {
                 writer.relations.push(wire::ARRAY);
                 writer.ready_bytes += ARRAY_OVERHEAD;
             }
-            let before = writer.relations.len();
-            wire::head(&mut writer.relations, 4, 5);
-            for field in fields {
-                wire::uint(&mut writer.relations, field);
-            }
-            writer.ready_bytes += writer.relations.len() - before;
+            writer.relations.extend_from_slice(&bytes[..len]);
+            writer.ready_bytes += len;
             writer.flush_full()
         })
     }
