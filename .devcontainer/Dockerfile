@@ -11,7 +11,7 @@ RUN rustup component add clippy rustfmt \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash vscode
 
 COPY --from=eclipse-temurin:21-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d29ef6154ca86371446dcd54cadcda8faf /opt/java/openjdk /opt/java/openjdk
-ENV JAVA_HOME=/opt/java/openjdk
+ENV JAVA_HOME=/opt/java/openjdk LANG=C.UTF-8
 ENV PATH="${JAVA_HOME}/bin:${PATH}"
 ENV CARGO_HOME=/home/vscode/.cargo UV_PYTHON_DOWNLOADS=never
 USER vscode
