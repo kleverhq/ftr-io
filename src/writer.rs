@@ -22,6 +22,7 @@ const MAX_SPARE_BLOCK_CAPACITY: usize = 64 * 1024;
 const METADATA_PORTION: usize = 64 * 1024;
 const ARRAY_OVERHEAD: usize = 2;
 const MAX_REUSED_OPEN_ATTR_BYTES: usize = 128;
+const MAX_EXTRA_OPEN_ATTR_BUFFERS: usize = 3;
 // Session IDs stay valid in handles after a writer is dropped.
 static NEXT_ORIGIN: AtomicUsize = AtomicUsize::new(0);
 
@@ -69,8 +70,10 @@ pub struct Writer<W> {
     relations: Vec<u8>,
     ready_bytes: usize,
     emitted_chunks: usize,
-    // Keep at most one spare buffer across bulk writes and open slots.
+    // Keep the largest returned buffer available for bulk writes.
     attribute_buffer: Vec<u8>,
+    small_attribute_buffers: [Vec<u8>; MAX_EXTRA_OPEN_ATTR_BUFFERS],
+    small_attribute_count: usize,
 }
 
 impl Writer<File> {
@@ -111,6 +114,8 @@ impl<W: Write> Writer<W> {
             ready_bytes: 0,
             emitted_chunks: 0,
             attribute_buffer: Vec::new(),
+            small_attribute_buffers: Default::default(),
+            small_attribute_count: 0,
         })
     }
 
@@ -151,8 +156,12 @@ impl<W: Write> Writer<W> {
         self.check_index_entries(self.open_count + 1)?;
         // Move at most a small allocation. A large bulk buffer stays available
         // to the next bulk write, even if this transaction stays open.
-        let attributes = if self.attribute_buffer.capacity() <= MAX_REUSED_OPEN_ATTR_BYTES {
+        let capacity = self.attribute_buffer.capacity();
+        let attributes = if capacity != 0 && capacity <= MAX_REUSED_OPEN_ATTR_BYTES {
             std::mem::take(&mut self.attribute_buffer)
+        } else if self.small_attribute_count != 0 {
+            self.small_attribute_count -= 1;
+            std::mem::take(&mut self.small_attribute_buffers[self.small_attribute_count])
         } else {
             Vec::new()
         };
@@ -218,9 +227,17 @@ impl<W: Write> Writer<W> {
         self.free_slot = Some(slot);
         self.open_count -= 1;
         let result = self.append_transaction(record, prefix, &open.attributes);
+        open.attributes.clear();
         if open.attributes.capacity() > self.attribute_buffer.capacity() {
-            open.attributes.clear();
-            self.attribute_buffer = open.attributes;
+            std::mem::swap(&mut self.attribute_buffer, &mut open.attributes);
+        }
+        let capacity = open.attributes.capacity();
+        if capacity != 0
+            && capacity <= MAX_REUSED_OPEN_ATTR_BYTES
+            && self.small_attribute_count < MAX_EXTRA_OPEN_ATTR_BUFFERS
+        {
+            self.small_attribute_buffers[self.small_attribute_count] = open.attributes;
+            self.small_attribute_count += 1;
         }
         result
     }
