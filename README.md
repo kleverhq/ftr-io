@@ -2,10 +2,26 @@
 
 Rust library for reading and writing FTR transaction traces.
 
-The reader filters transaction chunks by stream and time window. The writer accepts complete and overlapping transactions in plain or raw LZ4 chunks.
+- Read transactions by stream and time window.
+- Write complete or overlapping transactions in plain or raw LZ4 chunks.
 
-In a 104-cell benchmark with 1–1,000 MB traces, the reader was **2.82× as fast** as `ftr_parser` 0.3.0 with **93.6% lower peak RSS**. The writer was **1.11× as fast** as the MINRES LWTR4SC C++ writer with **41.7% lower peak RSS**. These figures use geometric means of per-cell ratios. See the [benchmark guide](docs/benchmarking.md).
+## Performance
 
-The reader was tested with plain and raw LZ4 traces from MINRES LWTR4SC and plain traces from JKU Function Lifetime Diagram. Writer output in both modes was checked with `ftr_parser`, MINRES SCViewer, and `dump_ftr.py`. See the [compatibility matrix](docs/compatibility.md) for limits on attribute types and time handling.
+- Reader vs. `ftr_parser` 0.3.0 — **2.82× as fast**, **93.6% lower peak RSS**.
+- Writer vs. MINRES LWTR4SC C++ — **1.11× as fast**, **41.7% lower peak RSS**.
 
-With Docker, run `./dev just ci` for project checks and `./dev just bench` for benchmarks. See the [development guide](docs/development.md) and [FTR profile](docs/format.md).
+Geometric means across 104 benchmark cells with 1–1,000 MB traces. [Benchmark guide](docs/benchmarking.md)
+
+## Compatibility
+
+- Reader input — MINRES LWTR4SC (plain and raw LZ4) and JKU Function Lifetime Diagram (plain).
+- Writer output — plain and raw LZ4 checked with `ftr_parser`, MINRES SCViewer, and `dump_ftr.py`.
+
+[Compatibility limits](docs/compatibility.md) · [FTR profile](docs/format.md)
+
+## Development
+
+- `./dev just ci` — project checks in Docker.
+- `./dev just bench` — benchmark and generate the HTML report in Docker.
+
+[Development guide](docs/development.md)
