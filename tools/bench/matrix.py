@@ -257,7 +257,7 @@ def measure(args):
         data for data in dataset_info["datasets"]
         if (not args.codec or data["codec"] in args.codec) and (not args.mb or data["target_mb"] == args.mb)
     ]
-    scenarios = args.scenario or [*READ, *WRITE]
+    scenarios = list(dict.fromkeys(args.scenario)) if args.scenario else [*READ, *WRITE]
     if not dataset_list:
         raise ValueError("the selection contains no prepared dataset")
     if args.repeats < 3 and not dataset_info["smoke"]:
@@ -412,9 +412,10 @@ def report(args):
     rows = []
     descriptions = READ | WRITE
     cells_by_role = {role: [] for role in REFERENCES}
+    scenarios = dict.fromkeys(session["scenarios"])
     for codec, mb in session["selection"]:
         data = datasets[codec, mb]
-        for scenario in session["scenarios"]:
+        for scenario in scenarios:
             description = descriptions[scenario]
             role = "Reader" if scenario in READ else "Writer"
             matching = sorted(
