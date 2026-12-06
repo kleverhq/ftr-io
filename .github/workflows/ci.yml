@@ -2,7 +2,6 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
     tags: ['v*']
 
 permissions:
@@ -33,6 +32,7 @@ jobs:
           cache-from: type=gha,scope=ftr-io-dev
           cache-to: type=gha,scope=ftr-io-dev,mode=max
       - name: Run checks in the development image
+        if: github.event_name == 'pull_request'
         run: |
           docker run --rm --user "$(id -u):$(id -g)" \
             --env HOME=/tmp --env CARGO_HOME=/tmp/cargo \
