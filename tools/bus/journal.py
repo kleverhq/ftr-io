@@ -224,12 +224,20 @@ def read_info(file, decoder, exponent):
     with BytesIO(info.value) as payload:
         assert payload.read(1) == b"\x82", file.name
         fields = CBORDecoder(payload)
-        actual = fields.decode()
-        assert type(actual) is int and actual == exponent, (file.name, actual)
+        actual = read_info_integer(payload, fields, file.name)
+        assert actual == exponent, (file.name, actual)
         assert payload.read(1) == b"\xc1", f"{file.name}: missing epoch tag"
-        seconds = fields.decode()
-        assert type(seconds) is int and not payload.read(1), (file.name, seconds)
+        read_info_integer(payload, fields, file.name)
+        assert not payload.read(1), f"{file.name}: extra Info fields"
     return file.tell()
+
+
+def read_info_integer(payload, decoder, name):
+    position = payload.tell()
+    head = payload.read(1)
+    assert head and head[0] >> 5 in (0, 1), f"{name}: expected an Info integer"
+    payload.seek(position)
+    return decoder.decode()
 
 
 def body_offset(path, exponent):
