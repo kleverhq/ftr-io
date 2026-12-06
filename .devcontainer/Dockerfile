@@ -14,4 +14,7 @@ COPY --from=eclipse-temurin:21-jdk-jammy@sha256:d8f38a1b0dd10ea48bfdd161614157d2
 ENV JAVA_HOME=/opt/java/openjdk LANG=C.UTF-8
 ENV PATH="${JAVA_HOME}/bin:${PATH}"
 ENV CARGO_HOME=/home/vscode/.cargo UV_PYTHON_DOWNLOADS=never
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libsystemc-dev=2.3.4-2 \
+    && rm -rf /var/lib/apt/lists/*
 USER vscode

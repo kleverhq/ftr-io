@@ -39,6 +39,17 @@ bench-smoke run="artifacts/bench-smoke": (bench-build run)
 bench-report results output:
     uv run tools/bench/matrix.py report {{quote(results)}} {{quote(output)}}
 
+bus-build run:
+    bash tools/bus/build.sh {{quote(run)}} artifacts/upstream
+
+bus-prepare run: (bus-build run)
+    bash tools/bus/capture.sh {{quote(run)}} artifacts/upstream
+    uv run tools/bus/session.py prepare {{quote(run)}}
+
+bus-measure work build output:
+    uv run tools/bus/session.py measure {{quote(work)}} {{quote(build)}} {{quote(output)}}
+    uv run tools/bus/session.py report {{quote(output)}} {{quote(output + "/report.html")}}
+
 [private]
 bench-ci:
     mkdir -p artifacts

@@ -19,6 +19,23 @@ Run a small end-to-end check or regenerate HTML from saved results:
 
 The smoke report is at `artifacts/bench-smoke/report.html`. For a targeted rerun, use `./dev uv run tools/bench/matrix.py measure` with the run directory, `--codec`, `--mb`, `--scenario`, and a new `--output`. Use `bench-report` to render that output as a separate report.
 
+## SystemC bus session
+
+The bus workload uses the pinned MINRES LWTR4SC example. It repeats each of the two test processes 10,000 times with seed 1. Capture uses the native SystemC event order and time resolution. The harness verifies 180,000 parent operations, 360,000 phases, and 360,000 directed relations.
+
+```sh
+./dev just bus-prepare artifacts/bus-baseline
+./dev taskset -c CPU just bus-measure artifacts/bus-baseline artifacts/bus-baseline artifacts/bus-before
+./dev just bus-build artifacts/bus-candidate
+./dev taskset -c CPU just bus-measure artifacts/bus-baseline artifacts/bus-candidate artifacts/bus-after
+```
+
+Use the same available CPU for both measurements. Prepare once and keep the workload directory. The manifest freezes the journal, four writer files, expected answers, and file hashes. Preparation verifies every transaction, attribute and relation in the files against the journal. Both reader adapters must produce the expected answers from each file. A new measurement directory holds six measured pairs per cell, one warm-up, exact commands, and an English HTML report.
+
+Writer timing includes API values and handles, the write calls, and close. Journal decoding is outside the timer. Both adapters keep handles or endpoint IDs until end. The journal verifier checks that both endpoints are open at each relation. The Rust adapter interns owned attribute strings by text during replay. The C++ adapter constructs native strings from the same text.
+
+The reader reports time to the first read answer, the next write answer, the phase expansion, and the full session. Ties use the first begin event. Each reader can retain session state. The reference keeps the original relations in its session and uses its public stream-loading API without building unused per-transaction relation lists. Phase answers use those retained relations. ftr-io searches for the target phases in each parent's time window. The journal verifier checks those bounds. The sessions use the same frozen files across revisions.
+
 ## Datasets
 
 The fixture generator writes eight streams and one generator per stream. It alternates streams, starts a transaction every ten ticks, and ends it fifteen ticks after it starts. Two adjacent transactions overlap in each pair. The row source stores one little-endian 48-bit pseudorandom address in a 64-bit word per transaction. Transaction identity, stream, start/end ticks, and the four typed attributes follow from row order and address. The timescale exponent is −9. The attributes are begin `addr` (Uint), record `stamp` (Time), record `data` (Uint), and end `response` (Uint). Up to 16 evenly spaced pairs have a directed relation from the first to the second transaction. The fixed edge budget enables large traces with the reference reader, which scans the relation list for each decoded transaction. The relation cases characterize sparse edges.

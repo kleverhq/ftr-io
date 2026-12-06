@@ -1,0 +1,198 @@
+--- a/lwtr_example.cpp
++++ b/lwtr_example.cpp
+@@ -14,16 +14,16 @@
+  * limitations under the License.
+  *******************************************************************************/
+
+-#include <chrono>
++#include <cstdlib>
++#include <iostream>
+ #include <list>
+-#if defined(HAS_SCC)
+-#include <scc/report.h>
+-#define SCP_INFO(X) SCCINFO(X)
+-#else
+-#include <scp/report.h>
+-#endif
+ #include "lwtr/lwtr.h"
+
++namespace bus_capture {
++void open(const char* path);
++void close();
++}
++
+ using namespace sc_core;
+ using namespace sc_dt;
+
+@@ -166,6 +166,12 @@
+ }
+
+ class test : public sc_module {
++    unsigned finished = 0;
++    void finish() {
++        if(++finished == 2)
++            sc_stop();
++    }
++
+ public:
+     sc_port<rw_task_if> transactor;
+ #if IEEE_1666_SYSTEMC < 202301L
+@@ -180,48 +186,48 @@
+ };
+
+ inline void test::main1() {
+-    // simple sequential tests
+-    for(int i = 0; i < 3; i++) {
+-        rw_task_if::addr_t addr = i;
+-        rw_task_if::data_t data = transactor->read(&addr);
+-        SCP_INFO(sc_get_current_object()->name()) << "received data : " << data;
+-    }
+-    for(int i = 0; i < 3; i++) {
+-        rw_task_if::addr_t addr = rand() % 256;
+-        rw_task_if::data_t data = transactor->read(&addr);
+-        SCP_INFO(sc_get_current_object()->name()) << "data for address " << addr << " is " << data;
+-    }
++    for(int repeat = 0; repeat < 10000; ++repeat) {
++        // simple sequential tests
++        for(int i = 0; i < 3; i++) {
++            rw_task_if::addr_t addr = i;
++            transactor->read(&addr);
++        }
++        for(int i = 0; i < 3; i++) {
++            rw_task_if::addr_t addr = rand() % 256;
++            transactor->read(&addr);
++        }
+
+-    for(int i = 0; i < 3; i++) {
+-        rw_task_if::write_t write;
+-        write.addr = rand() % 256;
+-        write.data = rand() % 256;
+-        transactor->write(&write);
+-        SCP_INFO(sc_get_current_object()->name()) << "send data : " << write.data;
++        for(int i = 0; i < 3; i++) {
++            rw_task_if::write_t write;
++            write.addr = rand() % 256;
++            write.data = rand() % 256;
++            transactor->write(&write);
++        }
+     }
++    finish();
+ }
+
+ inline void test::main2() {
+-    // simple sequential tests
+-    for(int i = 0; i < 3; i++) {
+-        rw_task_if::addr_t addr = i;
+-        rw_task_if::data_t data = transactor->read(&addr);
+-        SCP_INFO(sc_get_current_object()->name()) << "received data : " << data;
+-    }
++    for(int repeat = 0; repeat < 10000; ++repeat) {
++        // simple sequential tests
++        for(int i = 0; i < 3; i++) {
++            rw_task_if::addr_t addr = i;
++            transactor->read(&addr);
++        }
+
+-    for(int i = 0; i < 3; i++) {
+-        rw_task_if::addr_t addr = rand() % 256;
+-        rw_task_if::data_t data = transactor->read(&addr);
+-        SCP_INFO(sc_get_current_object()->name()) << "data for address " << addr << " is " << data;
+-    }
++        for(int i = 0; i < 3; i++) {
++            rw_task_if::addr_t addr = rand() % 256;
++            transactor->read(&addr);
++        }
+
+-    for(int i = 0; i < 3; i++) {
+-        rw_task_if::write_t write;
+-        write.addr = rand() % 256;
+-        write.data = rand() % 256;
+-        transactor->write(&write);
+-        SCP_INFO(sc_get_current_object()->name()) << "send data : " << write.data;
++        for(int i = 0; i < 3; i++) {
++            rw_task_if::write_t write;
++            write.addr = rand() % 256;
++            write.data = rand() % 256;
++            transactor->write(&write);
++        }
+     }
++    finish();
+ }
+ class design : public pipelined_bus_ports {
+     std::list<sc_uint<8>> outstandingAddresses;
+@@ -263,7 +269,6 @@
+
+         outstandingAddresses.push_back(_addr);
+         outstandingType.push_back(_rw);
+-        SCP_INFO(sc_get_current_object()->name()) << "received request for memory address " << _addr;
+     }
+ }
+
+@@ -277,16 +282,12 @@
+             wait(clk->posedge_event());
+         }
+         if(outstandingType.front() == false) {
+-            SCP_INFO(sc_get_current_object()->name()) << "reading memory address " << outstandingAddresses.front() << " with value "
+-                                                      << memory[outstandingAddresses.front().to_ulong()];
+             bus_data = memory[outstandingAddresses.front().to_ulong()];
+             data_rdy = true;
+             wait(clk->posedge_event());
+             data_rdy = false;
+
+         } else {
+-            SCP_INFO(sc_get_current_object()->name())
+-                << "writing memory address " << outstandingAddresses.front() << " with value " << bus_data;
+             memory[outstandingAddresses.front().to_ulong()] = bus_data;
+             data_rdy = true;
+             wait(clk->posedge_event());
+@@ -298,17 +299,14 @@
+ }
+
+ int sc_main(int argc, char* argv[]) {
+-    auto start = std::chrono::system_clock::now();
+-#if defined(HAS_SCC)
+-    scc::init_logging(scc::log::DEBUG);
+-#else
+-    scp::init_logging(scp::log::DEBUG);
+-#endif
+-    lwtr::tx_text_init();
+-    lwtr::tx_db db("my_db.txlog");
++    if(argc != 2) {
++        std::cerr << "usage: capture JOURNAL\n";
++        return 2;
++    }
++    bus_capture::open(argv[1]);
++    lwtr::tx_db db("my_db");
+     lwtr::tx_db::set_default_db(&db);
+
+-    sc_trace_file* tf = sc_create_vcd_trace_file("my_db");
+     // create signals
+     sc_clock clk("clk", 20.0, SC_NS, 0.5, 0.0, SC_NS, true);
+     sc_signal<bool> rw;
+@@ -333,7 +331,6 @@
+     tr.bus_addr(bus_addr);
+     tr.data_rdy(data_rdy);
+     tr.bus_data(bus_data);
+-    tr.trace(tf);
+
+     duv.clk(clk);
+     duv.rw(rw);
+@@ -342,15 +339,13 @@
+     duv.bus_addr(bus_addr);
+     duv.data_rdy(data_rdy);
+     duv.bus_data(bus_data);
+-    duv.trace(tf);
+
+     // Accellera SystemC >=2.2 got picky about multiple drivers.
+     // Disable check for bus simulation.
+     sc_report_handler::set_actions(SC_ID_MORE_THAN_ONE_SIGNAL_DRIVER_, SC_DO_NOTHING);
+     // run the simulation
+-    sc_start(10.0, SC_US);
+-    sc_close_vcd_trace_file(tf);
+-    auto int_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now() - start);
+-    SCP_INFO("sc_main") << "simulation duration " << int_us.count() << "µs";
++    std::srand(1);
++    sc_start();
++    bus_capture::close();
+     return 0;
+ }
