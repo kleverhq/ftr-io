@@ -6,6 +6,8 @@ use std::{
     sync::Arc,
 };
 
+use foldhash::fast::RandomState;
+
 use crate::{
     Attribute, Endpoint, Epoch, Error, Generator, GeneratorId, Info, Phase, Relation, Result,
     Stream, StreamId, Tick, Transaction, TxFilter, TxId, TxKey, Value,
@@ -40,12 +42,12 @@ pub struct Reader<R> {
 
 #[derive(Default)]
 struct Catalog {
-    strings: HashMap<u64, (u64, Arc<str>)>,
+    strings: HashMap<u64, (u64, Arc<str>), RandomState>,
     string_bytes: usize,
     streams: Vec<Stream>,
-    stream_positions: HashMap<StreamId, u64>,
+    stream_positions: HashMap<StreamId, u64, RandomState>,
     generators: Vec<Generator>,
-    generator_positions: HashMap<GeneratorId, (u64, StreamId)>,
+    generator_positions: HashMap<GeneratorId, (u64, StreamId), RandomState>,
 }
 
 #[derive(Clone, Copy)]
