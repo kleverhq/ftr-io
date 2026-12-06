@@ -46,8 +46,8 @@ bus-prepare run: (bus-build run)
     bash tools/bus/capture.sh {{quote(run)}} artifacts/upstream
     uv run tools/bus/session.py prepare {{quote(run)}}
 
-bus-measure work build output:
-    uv run tools/bus/session.py measure {{quote(work)}} {{quote(build)}} {{quote(output)}}
+bus-measure work build output workload-sha256:
+    uv run tools/bus/session.py measure {{quote(work)}} {{quote(build)}} {{quote(output)}} --workload-sha256 {{quote(workload-sha256)}}
     uv run tools/bus/session.py report {{quote(output)}} {{quote(output + "/report.html")}}
 
 [private]

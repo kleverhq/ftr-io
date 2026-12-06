@@ -25,9 +25,10 @@ The bus workload uses the pinned MINRES LWTR4SC example. It repeats each of the 
 
 ```sh
 ./dev just bus-prepare artifacts/bus-baseline
-./dev taskset -c CPU just bus-measure artifacts/bus-baseline artifacts/bus-baseline artifacts/bus-before
+./dev sha256sum artifacts/bus-baseline/workload.json
+./dev taskset -c CPU just bus-measure artifacts/bus-baseline artifacts/bus-baseline artifacts/bus-before WORKLOAD_SHA256
 ./dev just bus-build artifacts/bus-candidate
-./dev taskset -c CPU just bus-measure artifacts/bus-baseline artifacts/bus-candidate artifacts/bus-after
+./dev taskset -c CPU just bus-measure artifacts/bus-baseline artifacts/bus-candidate artifacts/bus-after WORKLOAD_SHA256
 ```
 
 Use the same available CPU for both measurements. Prepare once and keep the workload directory. The manifest freezes the journal, four writer files, expected answers, and file hashes. Preparation verifies every transaction, attribute and relation in the files against the journal. Both reader adapters must produce the expected answers from each file. A new measurement directory holds six measured pairs per cell, one warm-up, exact commands, and an English HTML report.

@@ -10,6 +10,7 @@ fi
 mkdir -p "$1/bin" "$2"
 run=$(realpath "$1")
 upstream=$(realpath "$2")
+rm -f -- "$run/binaries.sha256"
 cd "$root"
 exec > >(tee "$run/build.log") 2>&1
 set -x
@@ -28,4 +29,4 @@ lz4="$upstream/lz4-$LZ4_REV/lib"
 cargo build --manifest-path tools/bench/Cargo.toml --release --locked \
     --target-dir "$run/target" --bin bus_writer --bin bus_reader
 cp "$run/target/release/"{bus_writer,bus_reader} "$run/bin/"
-sha256sum "$run/bin/"{bus_writer,bus_reader,bus_minres}
+(cd "$run/bin" && sha256sum bus_writer bus_reader bus_minres) | tee "$run/binaries.sha256"

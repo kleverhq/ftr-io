@@ -144,10 +144,17 @@ def reader_measure(output, build, work, manifest):
             append(output / "verified.jsonl", {**cell, "repeat": repeat})
 
 
-def measure(work, build, output):
+def measure(work, build, output, workload_sha256):
     if len(os.sched_getaffinity(0)) != 1:
         raise ValueError("Pin the benchmark to one available CPU before measuring")
-    manifest = json.loads((work / "workload.json").read_text())
+    manifest_path = work / "workload.json"
+    if hash_file(manifest_path) != workload_sha256:
+        raise ValueError(f"workload checksum mismatch: {manifest_path}")
+    manifest = json.loads(manifest_path.read_text())
+    trace_keys = [(trace["writer"], trace["codec"]) for trace in manifest["traces"]]
+    if (sorted(trace_keys) != sorted((writer, codec) for writer in WRITERS for codec in CODECS)
+            or tuple(manifest["queries"]) != QUERIES or manifest["repeats"] != REPEATS):
+        raise ValueError("the workload must contain all four traces and the fixed session")
     journal_path = work / manifest["journal"]["name"]
     if describe(journal_path) != manifest["journal"]:
         raise ValueError(f"journal checksum mismatch: {journal_path}")
@@ -155,11 +162,18 @@ def measure(work, build, output):
         trace = work / "traces" / item["name"]
         if describe(trace) != {key: item[key] for key in ("name", "sha256", "bytes")}:
             raise ValueError(f"trace checksum mismatch: {trace}")
+    system = metadata([writer_binary(build, side) for side in WRITERS] + [build / "bin/bus_reader"])
+    build_hashes = {name: digest for digest, name in (
+        line.split() for line in (build / "binaries.sha256").read_text().splitlines()
+    )}
+    if system["binaries"] != build_hashes:
+        raise ValueError(f"binary checksum mismatch: {build}")
     output.mkdir()
     dump(output / "workload.json", manifest)
     dump(output / "session.json", {
-        **metadata([writer_binary(build, side) for side in WRITERS] + [build / "bin/bus_reader"]),
+        **system,
         "build": (build / "build.log").read_text(),
+        "workload_sha256": workload_sha256,
         "measure_repeats": REPEATS,
     })
     writer_measure(output, build, manifest, journal_path)
@@ -232,6 +246,7 @@ def main():
     measure_cli = actions.add_parser("measure")
     for argument in ("work", "build", "output"):
         measure_cli.add_argument(argument, type=Path)
+    measure_cli.add_argument("--workload-sha256", required=True)
     report_cli = actions.add_parser("report")
     report_cli.add_argument("output", type=Path)
     report_cli.add_argument("destination", type=Path)
@@ -239,7 +254,7 @@ def main():
     if args.action == "prepare":
         prepare(args.work.resolve())
     elif args.action == "measure":
-        measure(args.work.resolve(), args.build.resolve(), args.output.resolve())
+        measure(args.work.resolve(), args.build.resolve(), args.output.resolve(), args.workload_sha256)
     else:
         report(args.output, args.destination)
 

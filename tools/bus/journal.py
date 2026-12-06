@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 
 from cbor2 import CBORDecoder, loads
@@ -135,6 +136,10 @@ class Journal:
         return results
 
 
+def wire_unsigned(*values):
+    assert all(type(value) is int and 0 <= value < 2**64 for value in values), values
+
+
 def verify_trace(journal, writer, codec, path):
     streams, generators, transactions = journal.ids(writer)
     stream_rows = {streams[key]: value for key, value in journal.streams.items()}
@@ -162,17 +167,20 @@ def verify_trace(journal, writer, codec, path):
             value = chunk.value
             if compressed:
                 size, compressed_payload = value[-2:]
+                wire_unsigned(size)
                 payload = decompress(compressed_payload, uncompressed_size=size)
                 assert len(payload) == size
                 value = (*value[:3], payload) if tag == 13 else payload
                 tag -= 1
             if tag == 8:
                 for key, text in loads(value).items():
+                    wire_unsigned(key)
                     assert key not in dictionary
                     dictionary[key] = text
             elif tag == 10:
                 for entry in loads(value):
                     key, name, third = entry.value
+                    wire_unsigned(key, name, third)
                     if entry.tag == 16:
                         assert stream_rows[key] == (dictionary[name], dictionary[third]), (path, entry)
                         del stream_rows[key]
@@ -181,8 +189,10 @@ def verify_trace(journal, writer, codec, path):
                         pending_generators.remove(key)
             elif tag == 12:
                 stream, start_bound, end_bound, payload = value
+                wire_unsigned(stream, start_bound, end_bound)
                 for event, *attributes in loads(payload):
                     key, generator, start, end = event.value
+                    wire_unsigned(key, generator, start, end)
                     tx = tx_rows.pop(key)
                     assert event.tag == 6 and (generator, start, end) == (
                         generators[tx.generator], tx.start, tx.end
@@ -191,14 +201,14 @@ def verify_trace(journal, writer, codec, path):
                     actual = []
                     for attr in attributes:
                         name, kind, attr_value = attr.value
+                        wire_unsigned(name, kind, attr_value)
                         assert kind in (3, 10), (path, attr)
-                        if kind == 3:
-                            assert type(attr_value) is int and 0 <= attr_value < 2**64, (path, attr)
                         actual.append((phases[attr.tag], dictionary[name], "uint" if kind == 3 else "text",
                                        attr_value if kind == 3 else dictionary[attr_value]))
                     assert actual == tx.attributes, (path, key, actual, tx.attributes)
             else:
                 for name, source, sink, source_stream, sink_stream in loads(value):
+                    wire_unsigned(name, source, sink, source_stream, sink_stream)
                     edge = (dictionary[name], source, sink, source_stream, sink_stream)
                     expected_edges[edge] -= 1
                     assert expected_edges[edge] >= 0, (path, edge)
@@ -210,7 +220,15 @@ def verify_trace(journal, writer, codec, path):
 def read_info(file, decoder, exponent):
     assert file.read(4) == bytes.fromhex("d9d9f79f"), file.name
     info = decoder.decode()
-    assert info.tag == 6 and loads(info.value)[0] == exponent, (file.name, info)
+    assert info.tag == 6 and isinstance(info.value, bytes), (file.name, info)
+    with BytesIO(info.value) as payload:
+        assert payload.read(1) == b"\x82", file.name
+        fields = CBORDecoder(payload)
+        actual = fields.decode()
+        assert type(actual) is int and actual == exponent, (file.name, actual)
+        assert payload.read(1) == b"\xc1", f"{file.name}: missing epoch tag"
+        seconds = fields.decode()
+        assert type(seconds) is int and not payload.read(1), (file.name, seconds)
     return file.tell()
 
 
