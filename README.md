@@ -5,6 +5,12 @@ Rust library for reading and writing FTR transaction traces.
 - Read transactions by stream and time window.
 - Write complete or overlapping transactions in plain or raw LZ4 chunks.
 
+## Installation
+
+```sh
+cargo add ftr-io
+```
+
 ## Performance
 
 - Reader vs. `ftr_parser` 0.3.0 — **2.82× as fast**, **93.6% lower peak RSS**.
