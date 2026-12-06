@@ -10,7 +10,7 @@ Rust library for reading and writing FTR transaction traces.
 - Reader vs. `ftr_parser` 0.3.0 — **2.82× as fast**, **93.6% lower peak RSS**.
 - Writer vs. MINRES LWTR4SC C++ — **1.11× as fast**, **41.7% lower peak RSS**.
 
-Geometric means across 104 benchmark cells with 1–1,000 MB traces. [Benchmark guide](docs/benchmarking.md)
+Geometric means across 104 benchmark cells with synthetic 1–1,000 MB traces and a limited set of scenarios. [Benchmark guide](docs/benchmarking.md)
 
 ## Compatibility
 
