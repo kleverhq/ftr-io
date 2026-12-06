@@ -2,10 +2,11 @@ use std::{
     cell::{Cell, RefCell},
     io::{self, Cursor, Write},
     rc::Rc,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use ftr_io::{
-    Attribute, Compression, Endpoint, Error, GeneratorId, Phase, Reader, Relation, StreamId,
+    Attribute, Compression, Endpoint, Epoch, Error, GeneratorId, Phase, Reader, Relation, StreamId,
     TxFilter, TxId, TxKey, Value, Writer,
 };
 
@@ -56,6 +57,48 @@ fn minres_wire_forms() {
             Chunk::new(14, b"\x9f\x85\x05\x00\x01\x00\x01\x85\x05\x01\x00\x01\x00\xff"),
         ],
     );
+}
+
+#[test]
+fn writer_records_creation_time_in_epoch_seconds() -> ftr_io::Result<()> {
+    let before = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let bytes = Writer::new(Vec::new(), -12, Compression::None)?.finish()?;
+    let after = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let reader = Reader::new(Cursor::new(bytes))?;
+    let Epoch::Integer(seconds) = reader.info().created_at else {
+        panic!("expected an integer creation time");
+    };
+    assert!((i128::from(before)..=i128::from(after)).contains(&seconds));
+    Ok(())
+}
+
+#[test]
+fn stream_only_scan_returns_transactions_from_the_selected_stream() -> ftr_io::Result<()> {
+    for compression in [Compression::None, Compression::Lz4] {
+        let mut reader = Reader::new(Cursor::new(sample(compression)))?;
+        let stream = StreamId(1);
+        let keys = reader
+            .transactions(TxFilter {
+                stream: Some(stream),
+                overlap: None,
+            })?
+            .map(|row| row.map(|row| row.key))
+            .collect::<ftr_io::Result<Vec<_>>>()?;
+        assert_eq!(
+            keys,
+            [TxKey {
+                stream,
+                id: TxId(1)
+            }]
+        );
+    }
+    Ok(())
 }
 
 #[test]

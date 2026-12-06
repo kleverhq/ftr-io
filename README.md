@@ -14,8 +14,8 @@ Geometric means across 104 benchmark cells with synthetic 1–1,000 MB traces an
 
 ## Compatibility
 
-- Reader input — MINRES LWTR4SC (plain and raw LZ4) and JKU Function Lifetime Diagram (plain).
-- Writer output — plain and raw LZ4 checked with `ftr_parser`, MINRES SCViewer, and `dump_ftr.py`.
+- Reader fixtures — MINRES LWTR4SC (plain and raw LZ4) and the JKU Function Lifetime Diagram low-level writer (plain).
+- Writer fixtures with float32 attributes — plain and raw LZ4 checked with `ftr_parser` (path API), MINRES SCViewer, and `dump_ftr.py`. The tested Rust and Java readers reject float64.
 
 [Compatibility limits](docs/compatibility.md) · [FTR profile](docs/format.md)
 

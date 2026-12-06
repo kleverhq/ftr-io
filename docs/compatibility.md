@@ -33,6 +33,8 @@ The Rust oracle compares the global relation list. In ftr_parser 0.3.0 the check
 
 The legacy derivative retains the transaction IDs. Rust's bytes API returns stream IDs `1 → 1` for the same legacy file. The two transactions are actually on streams `1 → 2`. The Python dump prints stream and generator definitions, transactions, attribute phases, names, types, and values. It logs the presence of the info and relation chunks without printing their contents.
 
+The JKU fixture calls the low-level `FTRWriter` directly and sets valid block bounds. In a separate probe, JKU's `generateFTRFile()` emitted a transaction beyond its block bounds when a call had no return. ftr-io reported a format error when iterating that block. The control file with all calls closed was readable.
+
 ## Upstream versions
 
 - [MINRES LWTR4SC `24e7f951`](https://github.com/Minres/LWTR4SC/tree/24e7f951f3c7e372787f91ffb648e51dfb641356) supplies both `ftr_writer.h` and `dump_ftr.py`.
