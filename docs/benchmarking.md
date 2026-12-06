@@ -1,25 +1,23 @@
 # FTR benchmarks
 
-Run the harness on Linux from the repository root. It needs Bash, GCC and libstdc++ with C++17 support, Rust and Cargo, curl, tar, GNU coreutils, and uv. Use a single host and one filesystem for both sides. Keep the work directory outside Git.
+Run the harness in the development container. Install Docker on the host. From the repository root, run:
 
 ```sh
-tools/bench/build.sh "$run" "$upstream"
-uv run tools/bench/matrix.py prepare "$run"
-uv run tools/bench/matrix.py measure "$run" --repeats 5
-uv run tools/bench/matrix.py report "$run/measurements" "$run/report.html"
+./dev just bench
 ```
 
-Set `run` to a new directory. Set `upstream` to a source cache outside Git. The build uses the MINRES, LZ4, and string-view-lite revisions in `tools/interop/upstream.sh`. It compiles MINRES with GCC `-O3 -DNDEBUG` and uses the pinned LZ4 C source. Both Rust adapters use Cargo's release profile with the benchmark lockfile. The reference reader is `ftr_parser = "=0.3.0"` and uses `parse_ftr(PathBuf)`. Use a clean, fixed source revision for the matrix. The build log records the revision, worktree status, compiler versions, arguments, and binary hashes.
+The recipe builds the adapters, prepares the inputs, measures five pairs per cell, and generates the English HTML report at `artifacts/bench/report.html`. Use a new run directory for another run, for example `./dev just bench artifacts/bench-2`. Git ignores `artifacts/`. The upstream source cache is in `artifacts/upstream`. If you need CPU affinity, use `./dev taskset -c CPU just bench artifacts/bench-pinned` with a CPU available to the container.
 
-For a small end-to-end check, use a separate suite and result directory.
+The build uses the MINRES, LZ4, and string-view-lite revisions in `tools/interop/upstream.sh`. It compiles MINRES with GCC `-O3 -DNDEBUG` and uses the pinned LZ4 C source. Both Rust adapters use Cargo's release profile with the benchmark lockfile. The reference reader is `ftr_parser = "=0.3.0"` and uses `parse_ftr(PathBuf)`. Use a clean, fixed source revision for the matrix. The build log records the revision, worktree status, compiler versions, arguments, and binary hashes.
+
+Run a small end-to-end check or regenerate HTML from saved results:
 
 ```sh
-uv run tools/bench/matrix.py prepare "$run" --suite smoke --mb 1 --smoke-rows 128
-uv run tools/bench/matrix.py measure "$run" --suite smoke --output smoke-results --repeats 1
-uv run tools/bench/matrix.py report "$run/smoke-results" "$run/smoke.html"
+./dev just bench-smoke
+./dev just bench-report artifacts/bench/measurements artifacts/bench/report.html
 ```
 
-Use `--codec` and `--mb` to select datasets. Use `--scenario` and a new `--output` to repeat specific cells. Report a rerun separately with its session conditions.
+The smoke report is at `artifacts/bench-smoke/report.html`. For a targeted rerun, use `./dev uv run tools/bench/matrix.py measure` with the run directory, `--codec`, `--mb`, `--scenario`, and a new `--output`. Use `bench-report` to render that output as a separate report.
 
 ## Datasets
 

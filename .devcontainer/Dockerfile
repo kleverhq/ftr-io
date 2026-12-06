@@ -1,10 +1,14 @@
 FROM rust:1.98.0-bookworm
 
+COPY --from=ghcr.io/astral-sh/uv:0.9.4 /uv /usr/local/bin/uv
+
 ARG JUST_VERSION=1.58.0
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python
 RUN rustup component add clippy rustfmt \
     && cargo install just --locked --version "${JUST_VERSION}" \
+    && uv python install 3.13.9 \
     && groupadd --gid 1000 vscode \
     && useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash vscode
 
-ENV CARGO_HOME=/home/vscode/.cargo
+ENV CARGO_HOME=/home/vscode/.cargo UV_PYTHON_DOWNLOADS=never
 USER vscode

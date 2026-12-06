@@ -1,6 +1,6 @@
 # Development
 
-Install Docker and the Dev Container CLI on the host. Open this directory as a dev container or run commands from the worktree root.
+Install Docker on the host. Run `./dev` from the worktree to build and use the development image. The IDE dev container uses the same Dockerfile.
 
 ```sh
 ./dev just

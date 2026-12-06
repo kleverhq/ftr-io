@@ -11,10 +11,10 @@ if (( $# == 0 )); then
     exit 2
 fi
 
-root=$(git rev-parse --show-toplevel)
-config="$root/.devcontainer/devcontainer.json"
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+dockerfile="$root/.devcontainer/Dockerfile"
 worktree_id=$(printf '%s' "$root" | sha256sum | cut -d' ' -f1)
-fingerprint=$(sha256sum "$config" "$root/.devcontainer/Dockerfile" | sha256sum | cut -d' ' -f1)
+fingerprint=$(sha256sum "$dockerfile" "$root/.devcontainer/devcontainer.json" "$root/dev" | sha256sum | cut -d' ' -f1)
 workspace_label="ftr-io.workspace=$worktree_id"
 config_label="ftr-io.config=$fingerprint"
 ids=$(docker ps -aq --filter "label=$workspace_label")
@@ -22,6 +22,7 @@ if [[ -n $ids ]]; then
     mapfile -t containers <<< "$ids"
     if "$recreate"; then
         docker rm -f "${containers[@]}" >/dev/null
+        ids=
     elif (( ${#containers[@]} != 1 )) ||
         [[ $(docker inspect --format '{{ index .Config.Labels "ftr-io.config" }}' "${containers[0]}") != "$fingerprint" ]]; then
         echo "error: run ./dev --recreate after a container configuration change" >&2
@@ -29,12 +30,29 @@ if [[ -n $ids ]]; then
     fi
 fi
 
-args=(--workspace-folder "$root" --config "$config"
-      --id-label "$workspace_label" --id-label "$config_label")
-up=("${args[@]}")
-git_common=$(git rev-parse --path-format=absolute --git-common-dir)
-if [[ $git_common != "$root/.git" ]]; then
-    up+=(--mount "type=bind,source=$git_common,target=$git_common")
+if [[ -z $ids ]]; then
+    mounts=(--mount "type=bind,source=$root,target=$root")
+    if [[ -f $root/.git ]]; then
+        IFS= read -r gitdir < "$root/.git"
+        gitdir=$(cd "$root" && cd -- "${gitdir#gitdir: }" && pwd -P)
+        git_common=$gitdir
+        if [[ -f $gitdir/commondir ]]; then
+            IFS= read -r common < "$gitdir/commondir"
+            git_common=$(cd "$gitdir" && cd -- "$common" && pwd -P)
+        fi
+        mounts+=(--mount "type=bind,source=$git_common,target=$git_common")
+    fi
+    image="ftr-io-dev:$fingerprint"
+    docker build --file "$dockerfile" --tag "$image" "$root" >&2
+    ids=$(docker run --detach --name "ftr-io-$worktree_id" \
+        --label "$workspace_label" --label "$config_label" \
+        --user "$(id -u):$(id -g)" --env HOME=/tmp --env CARGO_HOME=/tmp/cargo \
+        --workdir "$root" "${mounts[@]}" "$image" sleep infinity)
+else
+    docker start "$ids" >/dev/null
 fi
-devcontainer up "${up[@]}" >/dev/null
-exec devcontainer exec "${args[@]}" "$@"
+exec_args=(-i)
+if [[ -t 0 && -t 1 ]]; then
+    exec_args+=(-t)
+fi
+exec docker exec "${exec_args[@]}" "$ids" "$@"

@@ -18,21 +18,21 @@ import tempfile
 CODECS = ("plain", "lz4")
 SIZES = (1, 10, 100, 1000)
 READ = {
-    "catalog": "Каталог и последний tick. ftr_parser также загружает связи при открытии.",
-    "scan": "Все транзакции, включая атрибуты. Эталон загружает по одному stream и очищает записи после обхода.",
-    "stream": "Все транзакции одного stream.",
-    "viewport-cold": "Первое окно после открытия reader. Эталон загружает целый stream.",
-    "viewport-repeat": "16 сдвигов окна. Эталон переиспользует загруженный stream.",
-    "overlap-edge": "Точка на правой границе транзакции.",
-    "addr": "Транзакции с addr & 1023 == 0.",
-    "txkey": "Поиск (stream, id) в середине трассы.",
-    "relations": "Все направленные связи. Тайминг включает открытие reader у обоих.",
-    "relation-jump": "Поиск связи по источнику и чтение транзакции назначения.",
+    "catalog": "Catalog and last tick. ftr_parser also loads relations during open.",
+    "scan": "All transactions and attributes. The reference loads and releases records one stream at a time.",
+    "stream": "All transactions in one stream.",
+    "viewport-cold": "First window after opening the reader. The reference loads the entire stream.",
+    "viewport-repeat": "Sixteen shifted windows. The reference reuses the loaded stream.",
+    "overlap-edge": "A point at the end tick of a transaction.",
+    "addr": "Transactions whose address satisfies addr & 1023 == 0.",
+    "txkey": "Lookup by stream and transaction ID near the middle of the trace.",
+    "relations": "All directed relations. Timing includes opening the reader for both implementations.",
+    "relation-jump": "Find a relation by source, then read the destination transaction.",
 }
 WRITE = {
-    "dpi": "Две одновременно открытые транзакции и типизированные атрибуты.",
-    "dpi-relations": "Тот же поток событий со связями между открытыми транзакциями.",
-    "convert": "Запись готовых транзакций. У MINRES полный вызов состоит из begin, attributes и end.",
+    "dpi": "Two overlapping transactions with typed attributes.",
+    "dpi-relations": "Two overlapping transactions with typed attributes and relations between open transactions.",
+    "convert": "Write complete transactions. MINRES uses begin, attribute, and end calls.",
 }
 
 
@@ -338,18 +338,18 @@ def verdict(pairs, smoke):
     if smoke:
         return "Smoke"
     if len(pairs) < 3:
-        return "Нет данных" if not pairs else "Неполная серия"
+        return "No data" if not pairs else "Incomplete"
     series = [[pair[side]["ns"] for pair in pairs] for side in ("product", "reference")]
     for values in series:
         center = median(values)
         if median(abs(value - center) for value in values) / center > 0.05:
-            return "Шум"
+            return "Noisy"
     ratios = [ref / product for product, ref in zip(*series)]
     if min(ratios) > 1.05:
-        return "Победа"
+        return "Win"
     if max(ratios) < 1 / 1.05:
-        return "Проигрыш"
-    return "Неопределённо"
+        return "Loss"
+    return "Inconclusive"
 
 
 def report(args):
@@ -372,7 +372,7 @@ def report(args):
         sizes = sorted({pair[side]["bytes"] for pair in pairs})
         rss = max(pair[side]["peak_rss_kib"] for pair in pairs)
         docs = [
-            f"{median(ns) / 1e6:.3f} мс ({min(ns) / 1e6:.3f}–{max(ns) / 1e6:.3f})",
+            f"{median(ns) / 1e6:.3f} ms ({min(ns) / 1e6:.3f}–{max(ns) / 1e6:.3f})",
             f"{', '.join(f'{size:,}' for size in sizes)} B",
             f"{rss / 1024:.2f} MiB RSS",
         ]
@@ -391,7 +391,7 @@ def report(args):
             pairs = [pair for key_value, pair in matching if key_value in passed and key_value[3] > 0]
             complete = len(pairs) == session["repeats"]
             status = verdict(pairs, session["smoke"]) if complete else (
-                "Неполная серия" if matching else "Нет данных"
+                "Incomplete" if matching else "No data"
             )
             ratio = median(pair["reference"]["ns"] / pair["product"]["ns"] for pair in pairs) if pairs else None
             raw_rows = [
@@ -400,7 +400,7 @@ def report(args):
                 for row in sorted(pair.values(), key=lambda row: row["position"])
             ]
             raw_text = html.escape(json.dumps(raw_rows, ensure_ascii=False, indent=2))
-            raw_link = f"<details><summary>{scenario}</summary><p>{description}</p><pre>{raw_text}</pre></details>"
+            raw_link = f"<details><summary>{scenario}</summary><p>{html.escape(description)}</p><pre>{raw_text}</pre></details>"
             rows.append(
                 f"<tr><td>{codec}</td><td>{mb}</td><td>{data['rows']:,}</td><td>{raw_link}</td>"
                 f"<td>{summary('product', pairs)}</td><td>{summary('reference', pairs)}</td>"
@@ -410,7 +410,7 @@ def report(args):
     title = "ftr-io · smoke" if session["smoke"] else "ftr-io · benchmark"
     metadata_text = html.escape(json.dumps(session, ensure_ascii=False, indent=2))
     args.file.write_text(f"""<!doctype html>
-<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>{title}</title>
 <style>
 :root {{color-scheme: dark}} body {{font: 15px system-ui; margin: 2rem auto; padding: 0 1rem; max-width: 90rem}}
@@ -419,16 +419,16 @@ vertical-align: top}} th {{background: #23252c}} summary {{cursor: pointer}} pre
 .scroll {{overflow-x: auto}}
 </style>
 <h1>{title}</h1>
-<p>MB — целевой размер входного FTR (1 MB = 1 000 000 B). В ячейке приведены медиана и диапазон времени,
-фактические bytes и максимум peak RSS измеренных повторов. Отношение — медиана времени эталона
-к времени ftr-io по парам. Нажмите на сценарий для просмотра каждого повтора, включая прогрев.</p>
-<p>Шум — MAD выше 5% медианы хотя бы у одной стороны. Победа требует ускорения более 5% в каждой
-проверенной паре при полном числе повторов. Для проигрыша применяется обратный порог. Smoke проверяет
-работу harness.</p>
-<details><summary>Условия запуска</summary><pre>{metadata_text}</pre></details>
+<p>MB is the target FTR size (1 MB = 1,000,000 B). Each cell shows the median and range of measured times,
+actual bytes, and maximum peak RSS. The ratio is the median of paired reference time divided by ftr-io time.
+Expand a scenario to see every repeat, including the warm-up.</p>
+<p>A cell is noisy if either side's median absolute deviation exceeds 5% of its median.
+A complete cell is a win if every verified ratio exceeds 1.05, or a loss if every ratio is below 1/1.05.
+A smoke run checks the harness.</p>
+<details><summary>Run conditions</summary><pre>{metadata_text}</pre></details>
 <div class="scroll"><table>
-<thead><tr><th>Codec</th><th>MB</th><th>Транзакции</th><th>Сценарий</th><th>ftr-io</th>
-<th>Эталон</th><th>Отношение</th><th>Вывод</th></tr></thead>
+<thead><tr><th>Codec</th><th>MB</th><th>Transactions</th><th>Scenario</th><th>ftr-io</th>
+<th>Reference</th><th>Ratio</th><th>Verdict</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div>
 </html>
 """, encoding="utf-8")
