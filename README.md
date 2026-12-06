@@ -30,4 +30,4 @@ Geometric means across 104 benchmark cells with synthetic 1–1,000 MB traces an
 - `./dev just ci` — project checks in Docker.
 - `./dev just bench` — benchmark and generate the HTML report in Docker.
 
-[Development guide](docs/development.md)
+[Development guide](docs/development.md) · [Contributing](https://github.com/kleverhq/ftr-io/blob/main/CONTRIBUTING.md)

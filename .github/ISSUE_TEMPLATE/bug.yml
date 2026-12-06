@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a reproducible bug in ftr-io.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a reproducible bug. For feedback, ideas, or questions, use [GitHub Discussions](https://github.com/kleverhq/ftr-io/discussions).
+
+  - type: textarea
+    id: current-behavior
+    attributes:
+      label: Current behavior
+      description: What happens now?
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: What should happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Include the shortest steps or code that show the problem. Attach a small FTR file if it is needed to reproduce the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: How does the bug affect your work?
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the tool that wrote the trace and the compression mode if relevant.
+      value: |
+        - ftr-io version:
+        - Rust version:
+        - Operating system:
+        - FTR writer and compression mode:
+    validations:
+      required: true
