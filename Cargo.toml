@@ -1,9 +1,13 @@
 [package]
 name = "ftr-io"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Read and write FTR transaction traces"
-publish = false
+license = "Apache-2.0"
+repository = "https://github.com/kleverhq/ftr-io"
+readme = "README.md"
+publish = ["crates-io"]
+include = ["/src/**", "/docs/**", "/CHANGELOG.md", "/README.md", "/LICENSE"]
 
 [dependencies]
 foldhash = "0.2.0"

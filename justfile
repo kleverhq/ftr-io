@@ -24,7 +24,11 @@ test:
 docs:
     RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --lib
 
-ci: fmt-check lint test docs bench-ci
+release-check:
+    uv run --no-project --python 3.13 tools/release.py >/dev/null
+    cargo publish --dry-run --locked
+
+ci: fmt-check lint test docs bench-ci release-check
 
 bench run="artifacts/bench": (bench-build run)
     uv run tools/bench/matrix.py prepare {{quote(run)}}
