@@ -10,7 +10,7 @@ import html
 import json
 import os
 from pathlib import Path
-from statistics import median
+from statistics import geometric_mean, median
 import sys
 import tempfile
 
@@ -190,8 +190,13 @@ def report(output, destination):
 
     checked = {key(pair) for pair in verified}
     rows = []
+    summary = []
+    trace_sources = {None: "", "product": " · ftr-io trace", "minres": " · MINRES trace"}
     for kind, writers, sides, times in (("writer", (None,), WRITERS, (TIMES[-1],)),
                                         ("reader", WRITERS, READERS, TIMES)):
+        time_ratios = []
+        rss_ratios = []
+        reference_name = "MINRES LWTR4SC" if kind == "writer" else "ftr_parser 0.3.0"
         for writer in writers:
             for codec in CODECS:
                 scope = (kind, writer, codec)
@@ -201,22 +206,33 @@ def report(output, destination):
                     raise ValueError(f"incomplete cell: {scope}")
                 product, reference = sides
                 ratio = median(pair[reference]["session_ns"] / pair[product]["session_ns"] for pair in groups)
-                rows.append(f"<tr><th colspan=\"4\">{kind} · {writer or 'both outputs'} · {codec}"
-                            f" · reference / ftr-io {ratio:.3f}×</th></tr>")
+                peaks = {side: max(pair[side]["peak_rss_kib"] for pair in groups) for side in sides}
+                time_ratios.append(ratio)
+                rss_ratios.append(peaks[reference] / peaks[product])
+                rows.append(f"<tr><th colspan=\"4\">{kind.capitalize()} · {codec}{trace_sources[writer]}"
+                            f" · {reference_name} / ftr-io {ratio:.3f}×</th></tr>")
                 for side in sides:
-                    memory = max(pair[side]["peak_rss_kib"] for pair in groups) / 1024
+                    memory = peaks[side] / 1024
                     size = groups[0][side]["bytes"] if kind == "writer" else next(
                         trace["bytes"] for trace in manifest["traces"]
                         if trace["writer"] == writer and trace["codec"] == codec
                     )
-                    name = {"product": "ftr-io", "minres": "MINRES LWTR4SC", "reference": "ftr_parser 0.3.0"}[side]
+                    name = "ftr-io" if side == "product" else reference_name
                     durations = []
                     for field in times:
-                        ms = [pair[side][field] / 1e6 for pair in groups]
+                        ns = [pair[side][field] for pair in groups]
                         label = field.removesuffix("_ns").replace("_", " ")
-                        durations.append(f"{label}: {median(ms):.3f} ({min(ms):.3f}–{max(ms):.3f})")
+                        middle = median(ns)
+                        divisor, unit = (1e6, "ms") if middle >= 1e6 else (1e3, "µs")
+                        durations.append(f"{label}: {middle / divisor:.3f} {unit} "
+                                         f"({min(ns) / divisor:.3f}–{max(ns) / divisor:.3f})")
                     rows.append(f"<tr><td>{name}</td><td>{'<br>'.join(durations)}</td>"
                                 f"<td>{memory:.2f}</td><td>{size:,}</td></tr>")
+        time = geometric_mean(time_ratios)
+        rss = geometric_mean(rss_ratios)
+        summary.append(f"<tr><td>{kind.capitalize()} vs {reference_name}</td><td>{len(time_ratios)}</td>"
+                       f"<td>{(1 / time - 1):+.1%} ({time:.2f}×)</td>"
+                       f"<td>{(1 / rss - 1):+.1%} ({rss:.2f}×)</td></tr>")
     raw_text = html.escape(json.dumps(raw, ensure_ascii=False, indent=2))
     hashes = html.escape(json.dumps(manifest, ensure_ascii=False, indent=2))
     destination.write_text(f"""<!doctype html>
@@ -229,9 +245,15 @@ th, td {{padding: .6rem; text-align: left; vertical-align: top; border-bottom: 1
 pre {{overflow: auto}}
 </style>
 <h1>FTR bus session benchmark</h1>
-<p>One warm-up and six measured pairs per cell. Times are medians with the measured range in milliseconds.
+<h2>Summary</h2>
+<p>Changes are for ftr-io relative to the named reference. Ratios divide reference by ftr-io.
+The summary uses geometric means of the cell ratios.</p>
+<table><thead><tr><th>Comparison</th><th>Cells</th><th>Session time change (ratio)</th>
+<th>Peak RSS change (ratio)</th></tr></thead><tbody>{''.join(summary)}</tbody></table>
+<h2>Results by trace and codec</h2>
+<p>One warm-up and six measured pairs per cell. Each time includes its median and measured range.
 Peak RSS is the highest measured process value in each cell.</p>
-<table><thead><tr><th>Implementation</th><th>Time, ms (range)</th><th>Peak RSS, MiB</th><th>FTR bytes</th></tr></thead>
+<table><thead><tr><th>Implementation</th><th>Time (range)</th><th>Peak RSS, MiB</th><th>FTR bytes</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table>
 <details><summary>Workload, checksums and expected answers</summary><pre>{hashes}</pre></details>
 <details><summary>All raw results and answers</summary><pre>{raw_text}</pre></details>
