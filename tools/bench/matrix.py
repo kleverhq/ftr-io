@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
-from statistics import median
+from statistics import geometric_mean, median
 import tempfile
 
 CODECS = ("plain", "lz4")
@@ -33,6 +33,10 @@ WRITE = {
     "dpi": "Two overlapping transactions with typed attributes.",
     "dpi-relations": "Two overlapping transactions with typed attributes and relations between open transactions.",
     "convert": "Write complete transactions. MINRES uses begin, attribute, and end calls.",
+}
+REFERENCES = {
+    "Reader": "ftr_parser 0.3.0 (Rust path API)",
+    "Writer": "MINRES LWTR4SC (C++ FTR writer)",
 }
 
 
@@ -352,6 +356,34 @@ def verdict(pairs, smoke):
     return "Inconclusive"
 
 
+def peak_rss(side, pairs):
+    return max(pair[side]["peak_rss_kib"] for pair in pairs)
+
+
+def comparison_rows(cells_by_role):
+    def relative_change(ratio):
+        change = (1 - 1 / ratio) * 100
+        direction = "lower" if change >= 0 else "higher"
+        return f"{ratio:.2f}×<br>{abs(change):.1f}% {direction}"
+
+    rows = []
+    for role, reference in REFERENCES.items():
+        cells = cells_by_role[role]
+        prefix = f"<tr><th scope=\"row\">{role}</th><td>{reference}</td><td>{len(cells)}</td>"
+        if not cells:
+            rows.append(f'{prefix}<td colspan="3">—</td></tr>')
+            continue
+        time_ratio = geometric_mean(speed for speed, _, _ in cells)
+        rss_ratio = geometric_mean(ref / product for _, product, ref in cells)
+        product_peak = max(product for _, product, _ in cells) / 1024
+        ref_peak = max(ref for _, _, ref in cells) / 1024
+        rows.append(
+            f"{prefix}<td>{relative_change(time_ratio)}</td><td>{relative_change(rss_ratio)}</td>"
+            f"<td>{product_peak:,.2f} / {ref_peak:,.2f} MiB</td></tr>"
+        )
+    return "".join(rows)
+
+
 def report(args):
     session = json.loads((args.directory / "session.json").read_text())
     datasets = {
@@ -370,20 +402,21 @@ def report(args):
             return "—"
         ns = [pair[side]["ns"] for pair in pairs]
         sizes = sorted({pair[side]["bytes"] for pair in pairs})
-        rss = max(pair[side]["peak_rss_kib"] for pair in pairs)
         docs = [
             f"{median(ns) / 1e6:.3f} ms ({min(ns) / 1e6:.3f}–{max(ns) / 1e6:.3f})",
             f"{', '.join(f'{size:,}' for size in sizes)} B",
-            f"{rss / 1024:.2f} MiB RSS",
+            f"{peak_rss(side, pairs) / 1024:.2f} MiB RSS",
         ]
         return "<br>".join(docs)
 
     rows = []
     descriptions = READ | WRITE
+    cells_by_role = {role: [] for role in REFERENCES}
     for codec, mb in session["selection"]:
         data = datasets[codec, mb]
         for scenario in session["scenarios"]:
             description = descriptions[scenario]
+            role = "Reader" if scenario in READ else "Writer"
             matching = sorted(
                 (key_value, pair) for key_value, pair in grouped.items()
                 if key_value[:3] == (codec, mb, scenario)
@@ -394,6 +427,8 @@ def report(args):
                 "Incomplete" if matching else "No data"
             )
             ratio = median(pair["reference"]["ns"] / pair["product"]["ns"] for pair in pairs) if pairs else None
+            if complete and pairs and not session["smoke"]:
+                cells_by_role[role].append((ratio, peak_rss("product", pairs), peak_rss("reference", pairs)))
             raw_rows = [
                 {**row, "verified_pair": key_value in passed}
                 for key_value, pair in matching
@@ -403,12 +438,19 @@ def report(args):
             raw_link = f"<details><summary>{scenario}</summary><p>{html.escape(description)}</p><pre>{raw_text}</pre></details>"
             rows.append(
                 f"<tr><td>{codec}</td><td>{mb}</td><td>{data['rows']:,}</td><td>{raw_link}</td>"
-                f"<td>{summary('product', pairs)}</td><td>{summary('reference', pairs)}</td>"
+                f"<td>{summary('product', pairs)}</td><td>{REFERENCES[role]}<br>{summary('reference', pairs)}</td>"
                 f"<td>{f'{ratio:.3f}×' if ratio is not None else '—'}</td><td>{status}</td></tr>"
             )
 
     title = "ftr-io · smoke" if session["smoke"] else "ftr-io · benchmark"
     metadata_text = html.escape(json.dumps(session, ensure_ascii=False, indent=2))
+    summary_note = (
+        "Smoke runs check the harness and have no performance summary."
+        if session["smoke"] else
+        "Ratios are reference divided by ftr-io. Averages are geometric means across complete cells, "
+        "with equal weight per cell, including noisy and inconclusive cells. Warm-ups are excluded. "
+        "The memory ratio uses each side's peak RSS in each cell. The highest peaks can come from different cells."
+    )
     args.file.write_text(f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>{title}</title>
@@ -419,6 +461,13 @@ vertical-align: top}} th {{background: #23252c}} summary {{cursor: pointer}} pre
 .scroll {{overflow-x: auto}}
 </style>
 <h1>{title}</h1>
+<h2>Benchmark summary</h2>
+<div class="scroll"><table>
+<thead><tr><th>Operation</th><th>Compared with</th><th>Cells averaged</th><th>Speedup and time change</th>
+<th>Peak RSS ratio and change</th><th>Highest peak RSS<br>ftr-io / reference</th></tr></thead>
+<tbody>{comparison_rows(cells_by_role)}</tbody></table></div>
+<p>{summary_note}</p>
+<h2>Results by scenario</h2>
 <p>MB is the target FTR size (1 MB = 1,000,000 B). Each cell shows the median and range of measured times,
 actual bytes, and maximum peak RSS. The ratio is the median of paired reference time divided by ftr-io time.
 Expand a scenario to see every repeat, including the warm-up.</p>
