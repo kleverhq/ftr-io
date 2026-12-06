@@ -1,0 +1,25 @@
+title: "[idea] "
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Problem
+      description: What are you trying to do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: requested-change
+    attributes:
+      label: Requested change
+      description: What would you like ftr-io to support?
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Impact
+      description: How would this help your work?
+    validations:
+      required: true
