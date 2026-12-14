@@ -307,6 +307,19 @@ fn accepts_both_relation_forms_and_preserves_a_forward_edge() {
 }
 
 #[test]
+fn rejects_a_text_length_that_exceeds_the_dictionary_chunk() {
+    let mut out = prefix();
+    out.push(0xc8);
+    let mut entry = vec![0xa1, 3, 0x7b];
+    entry.extend((1_u64 << 32).to_be_bytes());
+    bytes_item(&mut out, &entry);
+    assert!(matches!(
+        Reader::new(Cursor::new(complete(out))),
+        Err(Error::Format { .. })
+    ));
+}
+
+#[test]
 fn a_late_dictionary_entry_is_an_error_only_in_a_visited_block() {
     let mut out = prefix();
     tx_block(

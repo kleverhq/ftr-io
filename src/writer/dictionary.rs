@@ -2,10 +2,7 @@ use std::{collections::HashMap, io::Write, sync::Arc};
 
 use foldhash::fast::RandomState;
 
-use crate::{
-    Result,
-    profile::{MAX_CHUNK, MAX_DICTIONARY_BYTES, MAX_DICTIONARY_ENTRIES},
-};
+use crate::{Result, profile::MAX_CHUNK};
 
 use super::{METADATA_PORTION, limit, wire};
 
@@ -16,7 +13,6 @@ pub(super) struct Dictionary {
     ids: HashMap<Arc<str>, u64, RandomState>,
     entries: Vec<Arc<str>>,
     attribute_ids: [Option<(Arc<str>, u64)>; 16],
-    bytes: usize,
     emitted: usize,
     payload: Vec<u8>,
 }
@@ -46,12 +42,6 @@ impl Dictionary {
         }
 
         let index = self.entries.len();
-        if index == MAX_DICTIONARY_ENTRIES {
-            return Err(limit("dictionary entry count"));
-        }
-        if text.len() > MAX_DICTIONARY_BYTES - self.bytes {
-            return Err(limit("dictionary UTF-8 bytes"));
-        }
         if Self::entry_len(index, text) + 1 > MAX_CHUNK {
             return Err(limit("dictionary chunk size"));
         }
@@ -59,7 +49,6 @@ impl Dictionary {
         let id = index as u64;
         let text: Arc<str> = text.into();
         self.ids.insert(Arc::clone(&text), id);
-        self.bytes += text.len();
         self.entries.push(text);
         Ok(id)
     }
@@ -80,7 +69,6 @@ impl Dictionary {
         while self.entries.len() > checkpoint {
             let text = self.entries.pop().expect("entry after checkpoint");
             self.ids.remove(text.as_ref());
-            self.bytes -= text.len();
         }
     }
 

@@ -39,6 +39,9 @@ pub struct TxHandle {
 
 /// A synchronous FTR writer.
 ///
+/// The writer keeps all unique strings in memory until it is finished or
+/// dropped. A large dictionary can exhaust available memory.
+///
 /// The writer accepts overlapping transactions and buffers completed records
 /// in chunks. Call [`finish`](Self::finish) to close the file and flush the
 /// destination. After an I/O error, all further operations return an I/O error.
