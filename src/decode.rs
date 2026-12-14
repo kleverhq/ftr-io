@@ -237,7 +237,9 @@ impl<'a> Decoder<&'a [u8]> {
         self.input.len()
     }
 
-    pub(crate) fn text(&mut self, len: usize) -> Result<&'a str> {
+    pub(crate) fn text(&mut self) -> Result<&'a str> {
+        let len = usize::try_from(self.string_len(3)?)
+            .map_err(|_| self.format("truncated text string"))?;
         let Some((text, rest)) = self.input.split_at_checked(len) else {
             return Err(self.format("truncated text string"));
         };

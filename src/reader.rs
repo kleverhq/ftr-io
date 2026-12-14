@@ -17,6 +17,9 @@ use crate::{
 
 /// An indexed reader for a complete, immutable FTR source.
 ///
+/// Opening a file loads the entire dictionary into memory. A large dictionary
+/// can exhaust available memory even if a query selects only one transaction.
+///
 /// ```no_run
 /// use ftr_io::{Reader, TxFilter};
 ///
@@ -43,7 +46,6 @@ pub struct Reader<R> {
 #[derive(Default)]
 struct Catalog {
     strings: HashMap<u64, (u64, Arc<str>), RandomState>,
-    string_bytes: usize,
     streams: Vec<Stream>,
     stream_positions: HashMap<StreamId, u64, RandomState>,
     generators: Vec<Generator>,
@@ -601,20 +603,12 @@ impl Catalog {
     fn read_dictionary(&mut self, input: &mut Decoder<&[u8]>, chunk: u64) -> Result<()> {
         let mut items = input.items(5)?;
         while items.next(input)? {
-            if self.strings.len() == MAX_DICTIONARY_ENTRIES {
-                return Err(limit("dictionary entries", MAX_DICTIONARY_ENTRIES));
-            }
             let id = input.uint()?;
-            let len = input.string_len(3)?;
-            if len > (MAX_DICTIONARY_BYTES - self.string_bytes) as u64 {
-                return Err(limit("dictionary UTF-8 bytes", MAX_DICTIONARY_BYTES));
-            }
-            let text = input.text(len as usize)?;
+            let text = input.text()?;
             match self.strings.entry(id) {
                 Entry::Vacant(slot) => slot.insert((chunk, Arc::from(text))),
                 Entry::Occupied(_) => return Err(input.format("repeated dictionary ID")),
             };
-            self.string_bytes += len as usize;
         }
         Ok(())
     }
